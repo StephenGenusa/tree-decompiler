@@ -153,3 +153,42 @@ chmod +x "$tpath/ilspycmd"
     ok, msg = tool_installer.install_ilspycmd(str(tools_dir))
     assert ok, msg
     assert (tools_dir / 'bin' / 'ilspycmd').is_file()
+
+
+def test_download_refuses_missing_sha256_and_all_pins_have_64hex_hashes(tmp_path):
+    src = tmp_path / 'a.bin'
+    src.write_bytes(b'abc')
+    with pytest.raises(ValueError, match='SHA-256'):
+        tool_installer.download_and_verify(src.as_uri(), str(tmp_path / 'out.bin'), expected_sha256='')
+
+    # Verify every hardcoded archive pin has a real 64-char hex SHA-256
+    for name in ('jadx', 'unluac'):
+        h = tool_installer.PINNED_RELEASES[name]['sha256']
+        assert len(h) == 64 and all(c in '0123456789abcdef' for c in h)
+    for name in ('wabt', 'upx'):
+        for plat, (url, h) in tool_installer.PINNED_RELEASES[name]['platforms'].items():
+            assert url.startswith('https://')
+            assert len(h) == 64 and all(c in '0123456789abcdef' for c in h)
+    assert tool_installer.PINNED_RELEASES['ilspycmd']['version']
+    assert all('==' in p for p in tool_installer.PINNED_RELEASES['pyc']['packages'])
+
+
+def test_install_upx_from_verified_tar_xz(tmp_path):
+    tar_path = tmp_path / 'upx-5.3.1-amd64_linux.tar.xz'
+    with tarfile.open(tar_path, 'w:xz') as tf:
+        content = b'#!/bin/bash\necho "upx-5.3.1-ok"\n'
+        ti = tarfile.TarInfo('upx-5.3.1-amd64_linux/upx')
+        ti.size = len(content)
+        ti.mode = 0o755
+        tf.addfile(ti, io.BytesIO(content))
+
+    tools_dir = tmp_path / 'tools'
+    ok, msg = tool_installer.install_upx(
+        str(tools_dir),
+        download_url=tar_path.as_uri(),
+        expected_sha256=sha256_of(tar_path),
+    )
+    assert ok, msg
+    shim = tools_dir / 'bin' / 'upx'
+    assert shim.exists() and os.access(shim, os.X_OK)
+    assert subprocess.check_output([str(shim)], text=True).strip() == 'upx-5.3.1-ok'

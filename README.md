@@ -189,7 +189,7 @@ Install only the backends you need. Missing tools never break a run—files need
 | **.NET Deobfuscation *(opt-in)*** | `de4dot` / `de4dot-cex` on `PATH`, or set `DOTNET_DEOBFUSCATOR="tool {in} {out}"` |
 | **Electron `.asar` / Fat Mach-O / `.a` / `.lib` / `.NET Single-File` / `PyInstaller` / `Node SEA`** | Built-in pure Python (`unpackers.py`) — **no external tools needed** |
 
-> **Tip — on-demand user-space tool installer (off by default):** Pass `--auto-install-tools` (or `AUTO_INSTALL_TOOLS=1`) to automatically download and install only the missing user-space backends actually needed for your target folder (`jadx`, `wabt`, `unluac`, `ilspycmd`, `decompyle3`/`uncompyle6`) into `~/.local/share/tree-decompiler/` (SHA-256 verified when release digests are provided; never invokes `sudo`—system packages print exact install commands). Preview what would be installed without touching disk via `--dry-run --auto-install-tools`.
+> **Tip — on-demand user-space tool installer (off by default):** Pass `--auto-install-tools` (or `AUTO_INSTALL_TOOLS=1`) to automatically download and install only the missing user-space backends actually needed for your target folder (`jadx v1.5.7`, `wabt 1.0.42`, `upx v5.3.1`, `unluac 2023_12_24`, `ilspycmd 11.2.0.10050`, `decompyle3==3.9.3`/`uncompyle6==3.9.3`) into `~/.local/share/tree-decompiler/`. All archive/JAR downloads are locked to explicit official release URLs with **hardcoded SHA-256 verification**; never invokes `sudo`—system-only packages print exact install commands. Preview what would be installed without touching disk via `--dry-run --auto-install-tools`.
 
 ---
 
