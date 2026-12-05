@@ -1,0 +1,318 @@
+"""Tests for runner.py pre-analysis report, --dry-run, RAM warnings, live progress, summary, and queue mode."""
+import os
+import stat
+import subprocess
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from tests.fixtures import (
+    make_asar,
+    make_elf,
+    make_java_class,
+    make_pe,
+    make_pyc,
+    make_wasm,
+    make_zip,
+)
+from tests.test_pipeline import make_fake_ghidra, make_tool
+
+REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def test_ram_budget_warning():
+    import runner
+
+    warn = runner.check_ram_warning(jobs=5, maxmem_str='7G', host_ram_bytes=16 * 1024 ** 3)
+    assert warn is not None
+    assert '35.0 GB' in warn
+    assert '16.0 GB' in warn
+
+    ok = runner.check_ram_warning(jobs=2, maxmem_str='4G', host_ram_bytes=16 * 1024 ** 3)
+    assert ok is None
+
+
+def test_dry_run_prints_pre_analysis_and_writes_nothing(tmp_path):
+    ghidra = tmp_path / 'fake_ghidra'
+    make_fake_ghidra(ghidra)
+    (ghidra / 'Ghidra' / 'application.properties').write_text('application.version=12.2\n')
+
+    bin_dir = tmp_path / 'bin'
+    bin_dir.mkdir()
+    fake_home = tmp_path / 'fake_home'
+    fake_home.mkdir()
+    make_tool(bin_dir, 'ilspycmd', 'exit 0')
+
+    target = tmp_path / 'DemoApp'
+    target.mkdir()
+    (target / 'big.elf').write_bytes(make_elf(bits=64, machine=0x3E, extra=b'\x00' * (256 * 1024)))
+    (target / 'small.exe').write_bytes(make_pe(machine=0x8664, pe64=True))
+    (target / 'managed.dll').write_bytes(make_pe(machine=0x014C, pe64=False, clr_flags=1))
+    (target / 'unsup.elf').write_bytes(make_elf(bits=32, machine=0x90))
+    (target / 'script.pyc').write_bytes(make_pyc())
+    (target / 'app.asar').write_bytes(make_asar({'index.js': b'1'}))
+    (target / 'setup.exe').write_bytes(make_pe(machine=0x8664, overlay=b'MEI\x0c\x0b\x0a\x0b\x0e' + b'\x00' * 16))
+    make_zip(target / 'lib.jar', {'A.class': make_java_class()})
+
+    env = {
+        'PATH': f'{bin_dir}:/usr/bin:/bin',
+        'HOME': str(fake_home),
+        'GHIDRA_INSTALL_DIR': str(ghidra),
+        'JOBS': '3',
+        'LC_ALL': 'C',
+    }
+    res = subprocess.run(
+        [os.path.join(REPO, 'decompile_many.sh'), '--dry-run', str(target)],
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    assert res.returncode == 0, res.stderr
+    out = res.stdout + res.stderr
+
+    # Must NOT write decompiled/ directory in --dry-run mode
+    assert not (target / 'decompiled').exists()
+
+    # Pre-analysis dashboard contents
+    assert 'Pre-Analysis' in out
+    assert '12.2' in out
+    assert 'big.elf' in out  # largest Ghidra target called out
+    assert 'Estimated time' in out
+    assert 'dry run' in out.lower()
+    # Calls out missing tools & unsupported items clearly
+    assert 'pycdc' in out or 'pyc' in out
+    assert '0x90' in out
+
+
+def test_real_run_prints_progress_completions_and_actionable_summary(tmp_path):
+    ghidra = tmp_path / 'fake_ghidra'
+    make_fake_ghidra(ghidra)
+    bin_dir = tmp_path / 'bin'
+    bin_dir.mkdir()
+    fake_home = tmp_path / 'fake_home'
+    fake_home.mkdir()
+    make_tool(bin_dir, 'wasm-decompile', '''
+outfile=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -o) outfile="$2"; shift 2 ;;
+    *) shift ;;
+  esac
+done
+echo "func f() {}" > "$outfile"
+''')
+
+    target = tmp_path / 'Proj'
+    target.mkdir()
+    (target / 'svc.elf').write_bytes(make_elf(bits=64, machine=0x3E))
+    (target / 'mod.wasm').write_bytes(make_wasm())
+    (target / 'script.pyc').write_bytes(make_pyc())
+    (target / 'unsup.elf').write_bytes(make_elf(bits=32, machine=0x90))
+
+    env = {
+        'PATH': f'{bin_dir}:/usr/bin:/bin',
+        'HOME': str(fake_home),
+        'GHIDRA_INSTALL_DIR': str(ghidra),
+        'JOBS': '2',
+        'LC_ALL': 'C',
+    }
+    res = subprocess.run(
+        [os.path.join(REPO, 'decompile_many.sh'), str(target)],
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    assert res.returncode == 0, res.stderr
+    combined = res.stdout + res.stderr
+
+    assert 'Pre-Analysis' in combined
+    assert 'svc.elf' in combined
+    assert '1 fns' in combined or 'functions' in combined.lower()
+    assert 'Summary' in combined
+    # Actionable hints for skipped items
+    assert 'pycdc' in combined
+    assert '0x90' in combined
+
+
+def test_two_phase_queue_mode_with_ghidra_queue_sh(tmp_path):
+    ghidra = tmp_path / 'fake_ghidra'
+    make_fake_ghidra(ghidra)
+    target = tmp_path / 'QueuedApp'
+    target.mkdir()
+    (target / 'a.elf').write_bytes(make_elf(bits=64, machine=0x3E))
+    (target / 'app.asar').write_bytes(make_asar({'a.js': b'ok'}))
+    qfile = tmp_path / 'q.tsv'
+
+    env = {
+        'PATH': '/usr/bin:/bin',
+        'HOME': str(tmp_path),
+        'GHIDRA_INSTALL_DIR': str(ghidra),
+        'GHIDRA_QUEUE_OUT': str(qfile),
+        'JOBS': '2',
+        'LC_ALL': 'C',
+    }
+    r1 = subprocess.run(
+        [os.path.join(REPO, 'decompile_many.sh'), str(target)],
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    assert r1.returncode == 0, r1.stderr
+    assert qfile.is_file() and 'a.elf' in qfile.read_text()
+    # Fast backend ran, Ghidra did NOT run yet
+    assert (target / 'decompiled' / 'asar' / 'app' / 'a.js').is_file()
+    assert not (target / 'decompiled' / 'ghidra' / 'a.elf.c').exists()
+
+    # Now run ghidra_queue.sh on the saved queue
+    env2 = dict(env)
+    del env2['GHIDRA_QUEUE_OUT']
+    r2 = subprocess.run(
+        [os.path.join(REPO, 'ghidra_queue.sh'), str(qfile)],
+        env=env2,
+        capture_output=True,
+        text=True,
+    )
+    assert r2.returncode == 0, r2.stderr
+    assert (target / 'decompiled' / 'ghidra' / 'a.elf.c').is_file()
+    assert '\ta.elf\telf\n' in (target / 'decompiled' / 'hash_index.tsv').read_text()
+    assert 'Summary' in (r2.stdout + r2.stderr)
+
+
+def test_dry_run_auto_install_tools_and_obfuscation_hints(tmp_path):
+    ghidra = tmp_path / 'fake_ghidra'
+    make_fake_ghidra(ghidra)
+    bin_dir = tmp_path / 'bin'
+    bin_dir.mkdir()
+    fake_home = tmp_path / 'fake_home'
+    fake_home.mkdir()
+    tools_dir = tmp_path / 'tools_dir'
+    make_tool(bin_dir, 'java', 'exit 0')
+
+    target = tmp_path / 'HintApp'
+    target.mkdir()
+    make_zip(target / 'lib.jar', {'Main.class': make_java_class()})
+    (target / 'mod.wasm').write_bytes(make_wasm())
+    (target / 'Obf.dll').write_bytes(make_pe(machine=0x014C, pe64=False, clr_flags=1, overlay=b'ConfuserEx'))
+    (target / 'packed.dll').write_bytes(make_pe(machine=0x8664, pe64=True, overlay=b'UPX0\x00UPX!'))
+
+    env = {
+        'PATH': f'{bin_dir}:/usr/bin:/bin',
+        'HOME': str(fake_home),
+        'GHIDRA_INSTALL_DIR': str(ghidra),
+        'TREE_DECOMPILER_TOOLS_DIR': str(tools_dir),
+        'LC_ALL': 'C',
+    }
+
+    res = subprocess.run(
+        [os.path.join(REPO, 'decompile_many.sh'), '--dry-run', '--auto-install-tools', str(target)],
+        env=env, capture_output=True, text=True,
+    )
+    assert res.returncode == 0, res.stderr
+    out = res.stdout + res.stderr
+    assert not (target / 'decompiled').exists()
+    assert not tools_dir.exists()
+    assert 'Auto-install plan' in out
+    assert 'jadx' in out
+    assert 'wabt' in out
+    assert 'ConfuserEx' in out
+    assert '--deobfuscate' in out
+    assert 'UPX' in out
+
+
+def test_upx_unpack_deobfuscate_and_auto_install_live(tmp_path):
+    ghidra = tmp_path / 'fake_ghidra'
+    make_fake_ghidra(ghidra)
+    bin_dir = tmp_path / 'bin'
+    bin_dir.mkdir()
+    fake_home = tmp_path / 'fake_home'
+    fake_home.mkdir()
+    tools_dir = tmp_path / 'tools_dir'
+
+    # Fake upx unpacks packed.dll into a clean PE copy
+    make_tool(bin_dir, 'upx', '''
+out=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -o) out="$2"; shift 2 ;;
+    *) src="$1"; shift ;;
+  esac
+done
+cp "$src" "$out"
+echo "UNPACKED_BY_UPX" >> "$out"
+''')
+
+    # Fake de4dot cleans Obf.dll
+    make_tool(bin_dir, 'de4dot', '''
+out=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -o) out="$2"; shift 2 ;;
+    *) shift ;;
+  esac
+done
+printf "DEOBFUSCATED_OK" > "$out"
+''')
+
+    # Fake dotnet CLI installs a fake ilspycmd into --tool-path when --auto-install-tools runs!
+    make_tool(bin_dir, 'dotnet', '''
+tpath=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --tool-path) tpath="$2"; shift 2 ;;
+    *) shift ;;
+  esac
+done
+mkdir -p "$tpath"
+cat > "$tpath/ilspycmd" <<'EOF'
+#!/bin/bash
+outdir=""; target=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -o) outdir="$2"; shift 2 ;;
+    -p|-il) shift ;;
+    *) target="$1"; shift ;;
+  esac
+done
+mkdir -p "$outdir"
+if grep -q "DEOBFUSCATED_OK" "$target"; then
+  echo "class CleanDeob {}" > "$outdir/Clean.cs"
+else
+  echo "class Raw {}" > "$outdir/Raw.cs"
+fi
+EOF
+chmod +x "$tpath/ilspycmd"
+''')
+
+    target = tmp_path / 'LiveApp'
+    target.mkdir()
+    orig_packed = make_pe(machine=0x8664, pe64=True, overlay=b'UPX0\x00UPX!')
+    (target / 'packed.dll').write_bytes(orig_packed)
+    (target / 'Obf.dll').write_bytes(make_pe(machine=0x014C, pe64=False, clr_flags=1, overlay=b'ConfuserEx'))
+
+    env = {
+        'PATH': f'{bin_dir}:/usr/bin:/bin',
+        'HOME': str(fake_home),
+        'GHIDRA_INSTALL_DIR': str(ghidra),
+        'TREE_DECOMPILER_TOOLS_DIR': str(tools_dir),
+        'DOTNET_MODE': 'csharp',
+        'JOBS': '2',
+        'LC_ALL': 'C',
+    }
+
+    res = subprocess.run(
+        [os.path.join(REPO, 'decompile_many.sh'), '--auto-install-tools', '--deobfuscate', str(target)],
+        env=env, capture_output=True, text=True,
+    )
+    assert res.returncode == 0, f'stdout:\n{res.stdout}\nstderr:\n{res.stderr}'
+    out = res.stdout + res.stderr
+
+    # 1. ilspycmd was auto-installed into tools_dir/bin and used immediately
+    assert (tools_dir / 'bin' / 'ilspycmd').is_file()
+    # 2. Obf.dll was deobfuscated first and decompiled to CleanDeob
+    assert 'Deobfuscation enabled' in out
+    assert (target / 'decompiled' / 'deobfuscated' / 'Obf.dll').read_bytes() == b'DEOBFUSCATED_OK'
+    assert 'class CleanDeob' in (target / 'decompiled' / 'csharp' / 'Obf' / 'Clean.cs').read_text()
+    # 3. packed.dll was unpacked by upx into decompiled/unpacked/ before Ghidra (original untouched!)
+    assert (target / 'decompiled' / 'unpacked' / 'packed.dll').is_file()
+    assert b'UNPACKED_BY_UPX' in (target / 'decompiled' / 'unpacked' / 'packed.dll').read_bytes()
+    assert (target / 'packed.dll').read_bytes() == orig_packed
+    assert (target / 'decompiled' / 'ghidra' / 'packed.dll.c').is_file()

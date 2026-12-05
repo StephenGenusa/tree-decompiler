@@ -1,0 +1,3 @@
+# Binaries never decompiled: shell globs matched against <folder>/<path inside it>.
+Downloads/*
+*/ndp4*-kb*.exe
