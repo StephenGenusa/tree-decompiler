@@ -76,7 +76,20 @@ Downloads/*
 */icuuc*.dll
 */icuin*.dll
 
-# Optional presets (uncomment if scanning a Wine bottle or crypto libraries you don't need):
+# Wine / Windows OS system directories (keeps drive_c/users/*, Program Files/*, ProgramData/* intact)
+*/drive_c/windows/system32/*
+*/drive_c/windows/syswow64/*
+*/drive_c/windows/winsxs/*
+*/drive_c/windows/Microsoft.NET/*
+*/drive_c/windows/mono/*
+*/drive_c/windows/gecko/*
+*/lib/wine/*
+*/lib64/wine/*
+*/wine/x86_64-*/*
+*/wine/i386-*/*
+*/wine/aarch64-*/*
+
+# Optional presets (uncomment if you don't need top-level drive_c/windows/*.exe or OpenSSL libs):
 # */drive_c/windows/*
 # */libssl*.so*
 # */libcrypto*.so*

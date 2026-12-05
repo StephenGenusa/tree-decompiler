@@ -518,3 +518,41 @@ echo "class Ok {}" > "$outdir/Ok.cs"
     assert res3.returncode == 0, res3.stderr
     assert not (dec / 'ghidra' / 'CustomSkip.dll.c').exists()
     assert 'CustomSkip.dll\tnative' in (dec / 'excluded.tsv').read_text()
+
+
+def test_wine_os_system_dirs_excluded_while_wine_app_dirs_preserved(tmp_path):
+    ghidra = tmp_path / 'fake_ghidra'
+    make_fake_ghidra(ghidra)
+    fake_home = tmp_path / 'fake_home'
+    fake_home.mkdir()
+
+    target = tmp_path / 'WineDrop'
+    (target / 'bottle' / 'drive_c' / 'windows' / 'system32').mkdir(parents=True)
+    (target / 'bottle' / 'drive_c' / 'users' / 'alice' / 'AppData' / 'Local' / 'App').mkdir(parents=True)
+    (target / 'usr' / 'lib' / 'wine' / 'x86_64-windows').mkdir(parents=True)
+
+    (target / 'bottle' / 'drive_c' / 'windows' / 'system32' / 'shell32.dll').write_bytes(make_pe(machine=0x8664, overlay=b'WINE_SYS'))
+    (target / 'usr' / 'lib' / 'wine' / 'x86_64-windows' / 'shell32.dll').write_bytes(make_pe(machine=0x8664, overlay=b'WINE_LIB'))
+    (target / 'bottle' / 'drive_c' / 'users' / 'alice' / 'AppData' / 'Local' / 'App' / 'target.exe').write_bytes(make_pe(machine=0x8664, overlay=b'USER_APP'))
+
+    env = {
+        'PATH': '/usr/bin:/bin',
+        'HOME': str(fake_home),
+        'GHIDRA_INSTALL_DIR': str(ghidra),
+        'JOBS': '2',
+        'LC_ALL': 'C',
+    }
+    res = subprocess.run(
+        [os.path.join(REPO, 'decompile_many.sh'), str(target)],
+        env=env, capture_output=True, text=True,
+    )
+    assert res.returncode == 0, res.stderr
+
+    dec = target / 'decompiled'
+    excl = (dec / 'excluded.tsv').read_text()
+    assert 'bottle/drive_c/windows/system32/shell32.dll\tnative' in excl
+    assert 'usr/lib/wine/x86_64-windows/shell32.dll\tnative' in excl
+    assert not (dec / 'ghidra' / 'bottle' / 'drive_c' / 'windows' / 'system32' / 'shell32.dll.c').exists()
+    assert not (dec / 'ghidra' / 'usr' / 'lib' / 'wine' / 'x86_64-windows' / 'shell32.dll.c').exists()
+    # App binaries inside the Wine bottle MUST still be decompiled!
+    assert (dec / 'ghidra' / 'bottle' / 'drive_c' / 'users' / 'alice' / 'AppData' / 'Local' / 'App' / 'target.exe.c').is_file()
