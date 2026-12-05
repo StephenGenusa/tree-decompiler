@@ -241,3 +241,50 @@ echo "function main() {}" > "$outfile"
         env=base_env(bin_dir),
     ).returncode == 0
     assert (out / 'lua' / 'c.lua').read_text().strip() == 'return function() end'
+
+
+def test_pyc_backend_routes_by_python_version(tmp_path):
+    src = tmp_path / 'src'
+    bin_dir = tmp_path / 'bin'
+    (tmp_path / 'fake_home').mkdir()
+    src.mkdir()
+    bin_dir.mkdir()
+    (src / 'a.pyc').write_bytes(make_pyc())
+
+    make_tool(bin_dir, 'pycdc', 'echo "def ok(): return 1"')
+    make_tool(bin_dir, 'uncompyle6', 'echo "# by uncompyle6"')
+    make_tool(bin_dir, 'decompyle3', 'echo "# by decompyle3"')
+
+    # 1. Clean pycdc output is preferred for all versions (3.8 and 3.12 alike)
+    out38_clean = tmp_path / 'out38_clean'
+    assert subprocess.run(
+        [os.path.join(REPO, 'backends', 'pyc.sh'), str(src), str(out38_clean), 'a.pyc', 'PYC-3.8'],
+        env=base_env(bin_dir),
+    ).returncode == 0
+    assert (out38_clean / 'python' / 'a.py').read_text().strip() == 'def ok(): return 1'
+
+    out312 = tmp_path / 'out312'
+    assert subprocess.run(
+        [os.path.join(REPO, 'backends', 'pyc.sh'), str(src), str(out312), 'a.pyc', 'PYC-3.12'],
+        env=base_env(bin_dir),
+    ).returncode == 0
+    assert (out312 / 'python' / 'a.py').read_text().strip() == 'def ok(): return 1'
+
+    # 2. If pycdc reports Decompyle incomplete on Python <= 3.8, rescue with uncompyle6!
+    make_tool(bin_dir, 'pycdc', 'printf "# WARNING: Decompyle incomplete\\ndef partial(): pass\\n"')
+    out38_rescue = tmp_path / 'out38_rescue'
+    assert subprocess.run(
+        [os.path.join(REPO, 'backends', 'pyc.sh'), str(src), str(out38_rescue), 'a.pyc', 'PYC-3.8'],
+        env=base_env(bin_dir),
+    ).returncode == 0
+    assert (out38_rescue / 'python' / 'a.py').read_text().strip() == '# by uncompyle6'
+
+    # 3. If uncompyle6 & decompyle3 also fail during rescue, preserve pycdc's partial output
+    make_tool(bin_dir, 'uncompyle6', 'exit 1')
+    make_tool(bin_dir, 'decompyle3', 'exit 1')
+    out38_keep = tmp_path / 'out38_keep'
+    assert subprocess.run(
+        [os.path.join(REPO, 'backends', 'pyc.sh'), str(src), str(out38_keep), 'a.pyc', 'PYC-3.8'],
+        env=base_env(bin_dir),
+    ).returncode == 0
+    assert 'def partial()' in (out38_keep / 'python' / 'a.py').read_text()

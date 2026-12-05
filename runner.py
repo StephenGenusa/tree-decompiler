@@ -869,6 +869,8 @@ def run_fast_phase(plan, ui):
                     cmd = [os.path.join(SCRIPT_DIR, 'backends', script_name), exroot, out, full_mrel]
                     if mkind in ('jvm', 'android'):
                         cmd.append(mkind)
+                    elif mkind == 'pyc':
+                        cmd.append(mfmt)
                     proc = subprocess.run(cmd, capture_output=True, text=True)
                     if proc.returncode == 0:
                         inner_decompiled += 1
@@ -906,6 +908,8 @@ def run_fast_phase(plan, ui):
             cmd = [os.path.join(SCRIPT_DIR, 'backends', script_name), src, out, rel]
             if kind in ('jvm', 'android'):
                 cmd.append(kind)
+            elif kind == 'pyc':
+                cmd.append(fmt)
             proc = subprocess.run(cmd, capture_output=True, text=True)
             dur = time.monotonic() - jt0
             if proc.returncode == 0:

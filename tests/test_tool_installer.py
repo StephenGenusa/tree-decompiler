@@ -224,3 +224,49 @@ def test_pinned_de4dotex_and_netreactorslayer_installers(tmp_path):
     assert ok2, msg2
     assert (tools_dir / 'bin' / 'NETReactorSlayer.CLI').exists()
     assert subprocess.check_output([str(tools_dir / 'bin' / 'NETReactorSlayer.CLI')], text=True).strip() == 'nrs-ok'
+
+
+def test_install_pycdc_from_verified_tarball_and_cpp_detection(tmp_path, monkeypatch):
+    assert 'pycdc' in tool_installer.PINNED_RELEASES
+    h = tool_installer.PINNED_RELEASES['pycdc']['sha256']
+    assert len(h) == 64 and all(c in '0123456789abcdef' for c in h)
+
+    # Create fake cmake + g++ on PATH
+    fake_bin = tmp_path / 'fake_bin'
+    fake_bin.mkdir()
+    for name in ('g++',):
+        p = fake_bin / name
+        p.write_text('#!/bin/bash\nexit 0\n')
+        p.chmod(p.stat().st_mode | stat.S_IEXEC)
+    cmake = fake_bin / 'cmake'
+    cmake.write_text('''#!/bin/bash
+bdir=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -B|--build) bdir="$2"; shift 2 ;;
+    *) shift ;;
+  esac
+done
+mkdir -p "$bdir"
+printf "#!/bin/bash\\necho pycdc-built-ok\\n" > "$bdir/pycdc"
+chmod +x "$bdir/pycdc"
+''')
+    cmake.chmod(cmake.stat().st_mode | stat.S_IEXEC)
+    monkeypatch.setenv('PATH', f'{fake_bin}:/usr/bin:/bin')
+    assert tool_installer.has_cpp_toolchain()
+
+    tar_path = tmp_path / 'pycdc.tar.gz'
+    with tarfile.open(tar_path, 'w:gz') as tf:
+        data = b'cmake_minimum_required(VERSION 3.12)\n'
+        ti = tarfile.TarInfo('pycdc-abc123/CMakeLists.txt')
+        ti.size = len(data)
+        tf.addfile(ti, io.BytesIO(data))
+
+    tools_dir = tmp_path / 'tools'
+    ok, msg = tool_installer.install_pycdc(
+        str(tools_dir), download_url=tar_path.as_uri(), expected_sha256=sha256_of(tar_path)
+    )
+    assert ok, msg
+    shim = tools_dir / 'bin' / 'pycdc'
+    assert shim.exists() and os.access(shim, os.X_OK)
+    assert subprocess.check_output([str(shim)], text=True).strip() == 'pycdc-built-ok'

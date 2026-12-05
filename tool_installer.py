@@ -96,8 +96,13 @@ PINNED_RELEASES = {
     'ilspycmd': {
         'version': '11.2.0.10050',
     },
+    'pycdc': {
+        'version': 'b428976',
+        'url': 'https://github.com/zrax/pycdc/archive/b4289760970dbc399684f1e155ec6d1ea1cc787e.tar.gz',
+        'sha256': 'd7d8c53d37a1a586097145b532fca02535db2f2f0999b3b1e910133c9941bf31',
+    },
     'pyc': {
-        'packages': ['decompyle3==3.9.3', 'uncompyle6==3.9.3'],
+        'packages': ['uncompyle6==3.9.3', 'decompyle3==3.9.3'],
     },
 }
 
@@ -135,6 +140,13 @@ def _platform_tag():
         if mach in ('x86_64', 'amd64'):
             return 'macos-x64'
     return None
+
+
+def has_cpp_toolchain():
+    """Return True if cmake and a C++ compiler are available to build pycdc from source."""
+    has_cmake = bool(shutil.which('cmake'))
+    has_cxx = bool(shutil.which('c++') or shutil.which('g++') or shutil.which('clang++'))
+    return has_cmake and has_cxx
 
 
 def plan_missing_tools(needed_kinds, tools_state):
@@ -190,7 +202,11 @@ def plan_missing_tools(needed_kinds, tools_state):
         elif kind == 'pyc':
             if not tools_state.get('pyc', (False, ''))[0]:
                 pkgs = ', '.join(PINNED_RELEASES['pyc']['packages'])
-                add('pyc', kind, 'auto', f'install pinned {pkgs} into isolated user venv', f'Install pycdc (https://github.com/zrax/pycdc) or pip install {pkgs}')
+                if has_cpp_toolchain():
+                    v = PINNED_RELEASES['pycdc']['version']
+                    add('pyc', kind, 'auto', f'build pinned zrax/pycdc ({v}, SHA-256 verified) + install {pkgs} fallbacks', f'Build pycdc (https://github.com/zrax/pycdc) or pip install {pkgs}')
+                else:
+                    add('pyc', kind, 'auto', f'install pinned {pkgs} into isolated user venv (install cmake+g++ to also build pycdc)', f'Install pycdc (https://github.com/zrax/pycdc) or pip install {pkgs}')
         elif kind == 'upx':
             if not shutil.which('upx'):
                 v = PINNED_RELEASES['upx']['version']
@@ -423,26 +439,86 @@ def install_ilspycmd(tools_dir):
     return (False, f'ilspycmd install failed: {(proc.stderr or proc.stdout).strip()}')
 
 
+def install_pycdc(tools_dir, download_url=None, expected_sha256=None):
+    if not has_cpp_toolchain():
+        return (False, 'cmake and a C++ compiler (g++/clang++) are required to build pycdc')
+    opt_dir = os.path.join(tools_dir, 'opt', 'pycdc')
+    bin_dir = get_bin_dir(tools_dir)
+    pin = PINNED_RELEASES['pycdc']
+    try:
+        url = download_url or pin['url']
+        sha = expected_sha256 or pin['sha256']
+        with tempfile.TemporaryDirectory() as tmp:
+            tpath = os.path.join(tmp, 'pycdc.tar.gz')
+            src_root = os.path.join(tmp, 'src')
+            download_and_verify(url, tpath, expected_sha256=sha)
+            _safe_extract_tar(tpath, src_root)
+            cmake_dir = None
+            for dp, _, fs in os.walk(src_root):
+                if 'CMakeLists.txt' in fs:
+                    cmake_dir = dp
+                    break
+            if not cmake_dir:
+                return (False, 'pycdc archive did not contain CMakeLists.txt')
+            build_dir = os.path.join(tmp, 'build')
+            gen_args = ['-G', 'Ninja'] if shutil.which('ninja') else []
+            r1 = subprocess.run(
+                ['cmake', '-S', cmake_dir, '-B', build_dir, *gen_args, '-DCMAKE_BUILD_TYPE=Release'],
+                capture_output=True, text=True,
+            )
+            if r1.returncode != 0:
+                return (False, f'pycdc cmake configure failed: {(r1.stderr or r1.stdout).strip()}')
+            r2 = subprocess.run(['cmake', '--build', build_dir], capture_output=True, text=True)
+            if r2.returncode != 0:
+                return (False, f'pycdc build failed: {(r2.stderr or r2.stdout).strip()}')
+            built_pycdc = os.path.join(build_dir, 'pycdc')
+            if not os.path.isfile(built_pycdc):
+                return (False, 'pycdc build did not produce pycdc executable')
+            os.makedirs(opt_dir, exist_ok=True)
+            shutil.copy2(built_pycdc, os.path.join(opt_dir, 'pycdc'))
+            _link_executable(os.path.join(opt_dir, 'pycdc'), os.path.join(bin_dir, 'pycdc'))
+            built_pycdas = os.path.join(build_dir, 'pycdas')
+            if os.path.isfile(built_pycdas):
+                shutil.copy2(built_pycdas, os.path.join(opt_dir, 'pycdas'))
+                _link_executable(os.path.join(opt_dir, 'pycdas'), os.path.join(bin_dir, 'pycdas'))
+        return (True, f"built pycdc ({pin['version']}) into {opt_dir}")
+    except Exception as exc:
+        return (False, f'pycdc install failed: {exc}')
+
+
 def install_pyc(tools_dir):
+    results = []
+    any_ok = False
+    if has_cpp_toolchain():
+        ok_cpp, msg_cpp = install_pycdc(tools_dir)
+        results.append(msg_cpp)
+        if ok_cpp:
+            any_ok = True
+
     venv_dir = os.path.join(tools_dir, 'venv')
     bin_dir = get_bin_dir(tools_dir)
     os.makedirs(bin_dir, exist_ok=True)
+    py_exe = next((shutil.which(p) for p in ('python3.8', 'python3.10', 'python3.11', 'python3.9') if shutil.which(p)), sys.executable)
     if not os.path.isfile(os.path.join(venv_dir, 'bin', 'pip')):
-        r = subprocess.run([sys.executable, '-m', 'venv', venv_dir], capture_output=True, text=True)
+        r = subprocess.run([py_exe, '-m', 'venv', venv_dir], capture_output=True, text=True)
         if r.returncode != 0:
-            return (False, f'venv creation failed: {r.stderr.strip()}')
+            results.append(f'venv creation failed: {r.stderr.strip()}')
+            return (any_ok, '; '.join(results))
     pip = os.path.join(venv_dir, 'bin', 'pip')
     pkgs = PINNED_RELEASES['pyc']['packages']
     r2 = subprocess.run([pip, 'install', '-q', *pkgs], capture_output=True, text=True)
     linked = []
-    for name in ('decompyle3', 'uncompyle6'):
+    for name in ('uncompyle6', 'decompyle3'):
         p = os.path.join(venv_dir, 'bin', name)
         if os.path.isfile(p):
             _link_executable(p, os.path.join(bin_dir, name))
             linked.append(name)
     if linked:
-        return (True, f"installed {', '.join(pkgs)} into {venv_dir}")
-    return (False, f'pyc tool install failed: {(r2.stderr or r2.stdout).strip()}')
+        any_ok = True
+        results.append(f"installed {', '.join(pkgs)} into {venv_dir}")
+    else:
+        results.append(f'pyc venv install failed: {(r2.stderr or r2.stdout).strip()}')
+    return (any_ok, '; '.join(results))
 
 
 def install_de4dotex(tools_dir, download_url=None, expected_sha256=None):
@@ -553,6 +629,7 @@ def install_tool(tool_name, tools_dir=None):
         'netreactorslayer': install_netreactorslayer,
         'asmresolver-clean': install_asmresolver_clean,
         'ilspycmd': install_ilspycmd,
+        'pycdc': install_pycdc,
         'pyc': install_pyc,
     }
     fn = handlers.get(tool_name)

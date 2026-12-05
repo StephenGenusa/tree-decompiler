@@ -92,7 +92,7 @@ flowchart LR
 | **Java Bytecode** (`.class`, `.jar`, `.war`, `.ear`) | `jvm` | `0xCAFEBABE` v45+ or ZIP w/ `.class` | `jadx` → `vineflower` → `cfr` | `java/<stem>/` |
 | **Android** (`.dex`, `.odex`, `.apk`) | `android` | `dex\n`/`dey\n` or ZIP w/ `AndroidManifest.xml`/`.dex` | `jadx` | `java/<stem>/` |
 | **WebAssembly** (`.wasm`) | `wasm` | `\x00asm` | `wasm-decompile` → `wasm2c` → `wasm-objdump` | `wasm/<stem>.dcmp` (or `.c`/`.wat`) |
-| **Python Bytecode** (`.pyc`) | `pyc` | Version magic + `\r\n` + marshal `TYPE_CODE` | `pycdc` → `decompyle3` → `uncompyle6` | `python/<stem>.py` |
+| **Python Bytecode** (`.pyc`) | `pyc` | Version magic + `\r\n` + marshal `TYPE_CODE` | `pycdc` (Decompyle++, all versions) → `uncompyle6` / `decompyle3` rescue on ≤ 3.8 | `python/<stem>.py` |
 | **Lua Bytecode** (`.luac`) | `lua` | `\x1bLua` (5.x) | `unluac` (or `UNLUAC_JAR`) → `luadec` | `lua/<stem>.lua` |
 | **Electron Archives** (`.asar`) | `asar` | Chromium pickle + JSON `{"files":...}` | Pure-Python extractor (with path-traversal guard) | `asar/<stem>/` |
 | **Packaged Native Bundles** | `bundle` | PyInstaller, .NET Single-File, NSIS, Inno Setup, Node SEA | Unpacked (pure Python for .NET/PyInstaller/SEA; `7z` for NSIS; `innoextract` for Inno) → every embedded piece decompiled (`DECOMPILE_BUNDLES=1` default; false positives fall back to Ghidra) | `extracted/<relpath>/` + mirrored `csharp/`, `python/`, `ghidra/`, etc. |
@@ -190,7 +190,7 @@ Install only the backends you need. Missing tools never break a run—files need
 | **.NET Deobfuscation *(opt-in)*** | `de4dotEx` (`GDATAAdvancedAnalytics/de4dotEx` v3.12.0 — includes ConfuserEx & safe default disabling dynamic execution), `NETReactorSlayer.CLI` (for `.NET Reactor`), `tools/asmresolver-clean` (pure-static `AsmResolver.DotNet 6.1.0` normalizer), or custom `DOTNET_DEOBFUSCATOR` |
 | **Electron `.asar` / Fat Mach-O / `.a` / `.lib` / `.NET Single-File` / `PyInstaller` / `Node SEA`** | Built-in pure Python (`unpackers.py`) — **no external tools needed** |
 
-> **Tip — on-demand user-space tool installer (off by default):** Pass `--auto-install-tools` (or `AUTO_INSTALL_TOOLS=1`) to automatically download and install only the missing user-space backends actually needed for your target folder (`jadx v1.5.7`, `wabt 1.0.42`, `upx v5.3.1`, `unluac 2023_12_24`, `de4dotEx v3.12.0`, `NETReactorSlayer v6.4.0.0`, `ilspycmd 11.2.0.10050`, `decompyle3==3.9.3`/`uncompyle6==3.9.3`) into `~/.local/share/tree-decompiler/`. All archive/JAR downloads are locked to explicit official release URLs with **hardcoded SHA-256 verification**; never invokes `sudo`—system-only packages print exact install commands. Preview what would be installed without touching disk via `--dry-run --auto-install-tools`.
+> **Tip — on-demand user-space tool installer (off by default):** Pass `--auto-install-tools` (or `AUTO_INSTALL_TOOLS=1`) to automatically download and install only the missing user-space backends actually needed for your target folder (`jadx v1.5.7`, `wabt 1.0.42`, `upx v5.3.1`, `unluac 2023_12_24`, `de4dotEx v3.12.0`, `NETReactorSlayer v6.4.0.0`, `ilspycmd 11.2.0.10050`, pinned `pycdc` when `cmake` + C++ compiler are present + `uncompyle6==3.9.3`/`decompyle3==3.9.3` fallbacks) into `~/.local/share/tree-decompiler/`. All archive/JAR downloads are locked to explicit official release URLs with **hardcoded SHA-256 verification**; never invokes `sudo`—system-only packages print exact install commands. Preview what would be installed without touching disk via `--dry-run --auto-install-tools`.
 
 ---
 
