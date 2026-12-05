@@ -20,6 +20,7 @@
 - [Supported Binary Formats](#supported-binary-formats)
 - [Example Mirrored Output](#example-mirrored-output)
 - [Installation](#installation)
+- [Docker (Offline `--network=none` Sandbox)](#docker-offline---networknone-sandbox)
 - [Usage](#usage)
 - [Deduplication, Failure & Retry Semantics](#deduplication-failure--retry-semantics)
 - [Configuration Reference](#configuration-reference)
@@ -190,6 +191,27 @@ Install only the backends you need. Missing tools never break a run—files need
 | **Electron `.asar` / Fat Mach-O / `.a` / `.lib` / `.NET Single-File` / `PyInstaller` / `Node SEA`** | Built-in pure Python (`unpackers.py`) — **no external tools needed** |
 
 > **Tip — on-demand user-space tool installer (off by default):** Pass `--auto-install-tools` (or `AUTO_INSTALL_TOOLS=1`) to automatically download and install only the missing user-space backends actually needed for your target folder (`jadx v1.5.7`, `wabt 1.0.42`, `upx v5.3.1`, `unluac 2023_12_24`, `de4dotEx v3.12.0`, `NETReactorSlayer v6.4.0.0`, `ilspycmd 11.2.0.10050`, `decompyle3==3.9.3`/`uncompyle6==3.9.3`) into `~/.local/share/tree-decompiler/`. All archive/JAR downloads are locked to explicit official release URLs with **hardcoded SHA-256 verification**; never invokes `sudo`—system-only packages print exact install commands. Preview what would be installed without touching disk via `--dry-run --auto-install-tools`.
+
+---
+
+## Docker (Offline `--network=none` Sandbox)
+
+A multi-stage [Dockerfile](Dockerfile) pre-installs JDK 25 (for Ghidra 12.2 + `jadx`/`unluac`), the `.NET 10` runtime (`ilspycmd`, `asmresolver-clean`), `7z`, `innoextract`, `monodis`, and all SHA-256-verified user-space backends (`jadx`, `wabt`, `upx`, `unluac`, `de4dotEx`, `NETReactorSlayer.CLI`, `decompyle3`/`uncompyle6`) at **build time** so runtime runs completely offline:
+
+```bash
+# 1. Build once (requires network during build only)
+docker build -t tree-decompiler .
+
+# 2. Run completely offline (--network=none), mounting your host Ghidra read-only
+docker run --rm --network=none --cap-drop=ALL --security-opt=no-new-privileges \
+  --user "$(id -u):$(id -g)" \
+  -v ~/Projects/ghidra_12.2_PUBLIC:/opt/ghidra:ro \
+  -v /path/to/MyApp:/work/MyApp \
+  tree-decompiler /work/MyApp
+```
+
+- Pass `--dry-run`, `--deobfuscate`, or `-e JOBS=2 -e KEEP_GHIDRA_PROJECTS=0` right after `tree-decompiler` as usual.
+- Because the container runs with `--rm --network=none` and drops all Linux capabilities, it is ideal for isolating `--deobfuscate` or untrusted binaries (and outputs still land in `/path/to/MyApp/decompiled/` owned by your host UID/GID).
 
 ---
 

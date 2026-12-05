@@ -1,0 +1,14 @@
+.git/
+.github/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+decompiled/
+tools/*/bin/
+tools/*/obj/
+*.gpr
+*.rep/
+*.log
+*.tmp
