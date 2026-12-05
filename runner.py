@@ -178,7 +178,13 @@ def detect_tools():
     has_7z = bool(shutil.which('7z') or shutil.which('7zz'))
     has_inno = bool(shutil.which('innoextract'))
     has_upx = bool(shutil.which('upx'))
-    has_deob = bool(os.environ.get('DOTNET_DEOBFUSCATOR') or shutil.which('de4dot-cex') or shutil.which('de4dot'))
+    deob_list = [
+        t for t in ('de4dotEx', 'NETReactorSlayer.CLI', 'de4dot-cex', 'de4dot', 'asmresolver-clean')
+        if shutil.which(t)
+    ]
+    if os.environ.get('DOTNET_DEOBFUSCATOR'):
+        deob_list.insert(0, 'custom')
+    has_deob = bool(deob_list)
     bundle_parts = ['built-in (.NET/PyInstaller/SEA)']
     if has_7z:
         bundle_parts.append('7z')
@@ -197,7 +203,8 @@ def detect_tools():
         '_7z': (has_7z, '7z' if has_7z else 'missing (7z)'),
         '_inno': (has_inno, 'innoextract' if has_inno else 'missing (innoextract)'),
         '_upx': (has_upx, 'upx' if has_upx else 'missing (upx)'),
-        '_deob': (has_deob, 'configured' if has_deob else 'missing (de4dot)'),
+        '_deob': (has_deob, ','.join(deob_list) if has_deob else 'missing (de4dotEx/NETReactorSlayer/asmresolver-clean)'),
+        '_nrs': (bool(shutil.which('NETReactorSlayer.CLI')), 'NETReactorSlayer.CLI' if shutil.which('NETReactorSlayer.CLI') else 'missing'),
     }
 
 
@@ -405,8 +412,11 @@ def build_plan(targets, supported_set, tools, jobs, maxmem, cpus, ghidra_dir, gh
                 obf = unpackers.detect_dotnet_obfuscator(full_path)
                 if obf:
                     obfuscated_dotnet.append((rel, obf))
-                if deobfuscate and not tools['_deob'][0]:
-                    needed_kinds.add('deobfuscate')
+                if deobfuscate:
+                    if not tools['_deob'][0]:
+                        needed_kinds.add('deobfuscate')
+                    if obf == '.NET Reactor' and not tools['_nrs'][0]:
+                        needed_kinds.add('netreactor')
                 dotnet_ok, _ = tools['dotnet']
                 ran_any = False
                 if dotnet_ok:
@@ -414,6 +424,7 @@ def build_plan(targets, supported_set, tools, jobs, maxmem, cpus, ghidra_dir, gh
                         'size': size, 'src': src, 'out': out, 'rel': rel, 'kind': kind,
                         'mach': mach, 'fmt': fmt, 'hash': h, 'index': idx_path, 'sub': sub,
                         'ghidra_supported': ghidra_ok('pe', mach) if kind == 'mixed' else False,
+                        'obfuscator_hint': obf or '',
                     })
                     ran_any = True
                 else:
@@ -686,10 +697,10 @@ def run_fast_phase(plan, ui):
 
         jt0 = time.monotonic()
         if kind in ('managed', 'mixed'):
-            proc = subprocess.run(
-                [os.path.join(SCRIPT_DIR, 'backends', 'dotnet.sh'), src, out, rel],
-                capture_output=True, text=True,
-            )
+            dcmd = [os.path.join(SCRIPT_DIR, 'backends', 'dotnet.sh'), src, out, rel]
+            if job.get('obfuscator_hint'):
+                dcmd.append(job['obfuscator_hint'])
+            proc = subprocess.run(dcmd, capture_output=True, text=True)
             dur = time.monotonic() - jt0
             mark = h
             if proc.returncode == 0:
@@ -825,10 +836,11 @@ def run_fast_phase(plan, ui):
                         runtime_unsup[reason] += 1
                         all_ok = False
                 elif mkind in ('managed', 'mixed'):
-                    proc = subprocess.run(
-                        [os.path.join(SCRIPT_DIR, 'backends', 'dotnet.sh'), exroot, out, full_mrel],
-                        capture_output=True, text=True,
-                    )
+                    inner_hint = unpackers.detect_dotnet_obfuscator(os.path.join(exroot, full_mrel)) or ''
+                    dcmd = [os.path.join(SCRIPT_DIR, 'backends', 'dotnet.sh'), exroot, out, full_mrel]
+                    if inner_hint:
+                        dcmd.append(inner_hint)
+                    proc = subprocess.run(dcmd, capture_output=True, text=True)
                     if proc.returncode == 0:
                         inner_decompiled += 1
                     elif proc.returncode == 127:

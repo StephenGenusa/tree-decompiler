@@ -5,13 +5,13 @@
 #      DEOBFUSCATE = 0 (default) | 1 (run backends/deobfuscate_dotnet.sh pre-pass before decompiling)
 # Exit codes: 0 = ok, 127 = no required tool installed, 1 = tool ran and failed.
 set -u
-SRC="$1"; OUT="$2"; rel="$3"
+SRC="$1"; OUT="$2"; rel="$3"; hint="${4:-${OBFUSCATOR_HINT:-}}"
 MODE="${DOTNET_MODE:-auto}"
 TD="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
 
 INFILE="$SRC/$rel"
 if [ "${DEOBFUSCATE:-0}" = "1" ]; then
-  if "$TD/deobfuscate_dotnet.sh" "$SRC" "$OUT" "$rel" && [ -s "$OUT/deobfuscated/$rel" ]; then
+  if "$TD/deobfuscate_dotnet.sh" "$SRC" "$OUT" "$rel" "$hint" && [ -s "$OUT/deobfuscated/$rel" ]; then
     INFILE="$OUT/deobfuscated/$rel"
   fi
 fi

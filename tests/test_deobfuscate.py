@@ -157,3 +157,80 @@ fi
     )
     assert r_cust.returncode == 0, r_cust.stderr
     assert (out_custom / 'deobfuscated' / 'Obf.dll').read_bytes() == dll_bytes
+
+
+def test_deobfuscate_smart_routing_de4dotex_netreactorslayer_confuserex_asmresolver(tmp_path):
+    src = tmp_path / 'src'
+    bin_dir = tmp_path / 'bin'
+    fake_home = tmp_path / 'fake_home'
+    src.mkdir()
+    bin_dir.mkdir()
+    fake_home.mkdir()
+
+    dll_bytes = make_pe(machine=0x014C, pe64=False, clr_flags=1)
+    (src / 'Target.dll').write_bytes(dll_bytes)
+    base_env = {'PATH': f'{bin_dir}:/usr/bin:/bin', 'HOME': str(fake_home), 'LC_ALL': 'C'}
+
+    # Install fake de4dotEx, NETReactorSlayer.CLI, de4dot-cex, and asmresolver-clean
+    make_tool(bin_dir, 'de4dotEx', '''
+out=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -o) out="$2"; shift 2 ;;
+    *) shift ;;
+  esac
+done
+printf "BY_DE4DOTEX" > "$out"
+''')
+    make_tool(bin_dir, 'NETReactorSlayer.CLI', '''
+infile="$1"
+# Must receive --no-pause True so it never hangs waiting for keypress
+case "$*" in
+  *"--no-pause True"*) ;;
+  *) echo "missing --no-pause True" >&2; exit 2 ;;
+esac
+stem="${infile%.*}"; ext="${infile##*.}"
+printf "BY_NETREACTORSLAYER" > "${stem}_Slayed.${ext}"
+''')
+    make_tool(bin_dir, 'asmresolver-clean', '''
+printf "BY_ASMRESOLVER" > "$2"
+''')
+
+    # 1. General / ConfuserEx hint -> prefers de4dotEx
+    out_cex = tmp_path / 'out_cex'
+    r1 = subprocess.run(
+        [os.path.join(REPO, 'backends', 'deobfuscate_dotnet.sh'), str(src), str(out_cex), 'Target.dll', 'ConfuserEx'],
+        env=base_env, capture_output=True, text=True,
+    )
+    assert r1.returncode == 0, r1.stderr
+    assert (out_cex / 'deobfuscated' / 'Target.dll').read_bytes() == b'BY_DE4DOTEX'
+
+    # 2. .NET Reactor hint -> routes to NETReactorSlayer.CLI (without modifying original!)
+    out_nrs = tmp_path / 'out_nrs'
+    r2 = subprocess.run(
+        [os.path.join(REPO, 'backends', 'deobfuscate_dotnet.sh'), str(src), str(out_nrs), 'Target.dll', '.NET Reactor'],
+        env=base_env, capture_output=True, text=True,
+    )
+    assert r2.returncode == 0, r2.stderr
+    assert (out_nrs / 'deobfuscated' / 'Target.dll').read_bytes() == b'BY_NETREACTORSLAYER'
+    assert (src / 'Target.dll').read_bytes() == dll_bytes
+    assert not (src / 'Target_Slayed.dll').exists()
+
+    # 3. Explicit DEOBFUSCATOR_TOOL=asmresolver -> forces asmresolver-clean
+    out_asm = tmp_path / 'out_asm'
+    r3 = subprocess.run(
+        [os.path.join(REPO, 'backends', 'deobfuscate_dotnet.sh'), str(src), str(out_asm), 'Target.dll'],
+        env=dict(base_env, DEOBFUSCATOR_TOOL='asmresolver'), capture_output=True, text=True,
+    )
+    assert r3.returncode == 0, r3.stderr
+    assert (out_asm / 'deobfuscated' / 'Target.dll').read_bytes() == b'BY_ASMRESOLVER'
+
+    # 4. If de4dotEx fails, automatically falls back to asmresolver-clean!
+    make_tool(bin_dir, 'de4dotEx', 'exit 1')
+    out_fb = tmp_path / 'out_fb'
+    r4 = subprocess.run(
+        [os.path.join(REPO, 'backends', 'deobfuscate_dotnet.sh'), str(src), str(out_fb), 'Target.dll'],
+        env=base_env, capture_output=True, text=True,
+    )
+    assert r4.returncode == 0, r4.stderr
+    assert (out_fb / 'deobfuscated' / 'Target.dll').read_bytes() == b'BY_ASMRESOLVER'

@@ -67,6 +67,32 @@ PINNED_RELEASES = {
         'url': 'https://sourceforge.net/projects/unluac/files/Unstable/unluac_2023_12_24.jar/download',
         'sha256': '65fcab564745fd5155bae01cad03756efee14e4c60c35edcd277b07ce0d9b1e2',
     },
+    'de4dotEx': {
+        'version': '3.12.0',
+        'platforms': {
+            'linux-x64': (
+                'https://github.com/GDATAAdvancedAnalytics/de4dotEx/releases/download/3.12.0/de4dotEx-3.12.0-net10.0-linux-x64.zip',
+                '94d5b772524c49c5f80634889ac36999af5a96fd7b5975ea8c83441bd3123552',
+            ),
+        },
+    },
+    'netreactorslayer': {
+        'version': '6.4.0.0',
+        'platforms': {
+            'linux-x64': (
+                'https://github.com/SychicBoy/NETReactorSlayer/releases/download/v6.4.0.0/NETReactorSlayer.CLI-net6.0-linux64.zip',
+                '3aed0f45bc6dd4e65dbf239eaf6af6255b8408b9cc281de22846bfa931822493',
+            ),
+            'linux-arm64': (
+                'https://github.com/SychicBoy/NETReactorSlayer/releases/download/v6.4.0.0/NETReactorSlayer.CLI-net6.0-linux-arm64.zip',
+                '03172b027f21bd765df7e2ee9c3129c7efb80c03e3d274fffa7b56995283c618',
+            ),
+            'macos-x64': (
+                'https://github.com/SychicBoy/NETReactorSlayer/releases/download/v6.4.0.0/NETReactorSlayer.CLI-net6.0-osx64.zip',
+                '3fb26d4d53970ae7606b2fc5729e421c84c9f68c64d576ff909612330c857f69',
+            ),
+        },
+    },
     'ilspycmd': {
         'version': '11.2.0.10050',
     },
@@ -179,8 +205,19 @@ def plan_missing_tools(needed_kinds, tools_state):
             if not tools_state.get('_inno', (False, ''))[0]:
                 add('innoextract', kind, 'manual', 'system package required for Inno Setup extraction', _pkg_hint('innoextract', 'innoextract'))
         elif kind == 'deobfuscate':
-            if not (os.environ.get('DOTNET_DEOBFUSCATOR') or shutil.which('de4dot-cex') or shutil.which('de4dot')):
-                add('de4dot', kind, 'manual', 'build de4dot from official source or set DOTNET_DEOBFUSCATOR', 'Build de4dot/de4dot from source or set DOTNET_DEOBFUSCATOR="tool {in} {out}"')
+            if not (os.environ.get('DOTNET_DEOBFUSCATOR') or shutil.which('de4dotEx') or shutil.which('de4dot-cex') or shutil.which('de4dot') or shutil.which('asmresolver-clean')):
+                v = PINNED_RELEASES['de4dotEx']['version']
+                if plat in PINNED_RELEASES['de4dotEx']['platforms']:
+                    add('de4dotEx', kind, 'auto', f'download pinned GDATAAdvancedAnalytics/de4dotEx v{v} ({plat}, SHA-256 verified)', f'Install de4dotEx v{v} from https://github.com/GDATAAdvancedAnalytics/de4dotEx/releases')
+                else:
+                    add('de4dotEx', kind, 'manual', f'no pinned de4dotEx v{v} binary for {plat or sys.platform}', 'Build GDATAAdvancedAnalytics/de4dotEx from source or set DOTNET_DEOBFUSCATOR="tool {in} {out}"')
+        elif kind == 'netreactor':
+            if not shutil.which('NETReactorSlayer.CLI'):
+                v = PINNED_RELEASES['netreactorslayer']['version']
+                if plat in PINNED_RELEASES['netreactorslayer']['platforms']:
+                    add('netreactorslayer', kind, 'auto', f'download pinned SychicBoy/NETReactorSlayer v{v} ({plat}, SHA-256 verified)', f'Install NETReactorSlayer v{v} from https://github.com/SychicBoy/NETReactorSlayer/releases')
+                else:
+                    add('netreactorslayer', kind, 'manual', f'no pinned NETReactorSlayer v{v} binary for {plat or sys.platform}', 'Install NETReactorSlayer from https://github.com/SychicBoy/NETReactorSlayer/releases')
 
     return list(by_tool.values())
 
@@ -408,6 +445,103 @@ def install_pyc(tools_dir):
     return (False, f'pyc tool install failed: {(r2.stderr or r2.stdout).strip()}')
 
 
+def install_de4dotex(tools_dir, download_url=None, expected_sha256=None):
+    opt_dir = os.path.join(tools_dir, 'opt', 'de4dotEx')
+    bin_dir = get_bin_dir(tools_dir)
+    pin = PINNED_RELEASES['de4dotEx']
+    try:
+        if download_url:
+            url, sha = download_url, expected_sha256
+        else:
+            plat = _platform_tag()
+            entry = pin['platforms'].get(plat)
+            if not entry:
+                return (False, f"no pinned de4dotEx v{pin['version']} release for {plat or sys.platform}")
+            url, sha = entry
+        with tempfile.TemporaryDirectory() as tmp:
+            zpath = os.path.join(tmp, 'de4dotEx.zip')
+            download_and_verify(url, zpath, expected_sha256=sha)
+            if os.path.exists(opt_dir):
+                shutil.rmtree(opt_dir)
+            _safe_extract_zip(zpath, opt_dir)
+        exe_bin = None
+        dll_bin = None
+        for dp, _, fs in os.walk(opt_dir):
+            for cand in ('de4dotEx', 'de4dot'):
+                if cand in fs and not exe_bin:
+                    exe_bin = os.path.join(dp, cand)
+            for cand in ('de4dotEx.dll', 'de4dot.dll'):
+                if cand in fs and not dll_bin:
+                    dll_bin = os.path.join(dp, cand)
+        os.makedirs(bin_dir, exist_ok=True)
+        shim = os.path.join(bin_dir, 'de4dotEx')
+        if exe_bin:
+            _link_executable(exe_bin, shim)
+        elif dll_bin:
+            with open(shim, 'w', encoding='utf-8') as fh:
+                fh.write(f'#!/bin/bash\nDOTNET="$(command -v dotnet 2>/dev/null || echo /snap/bin/dotnet)"\nexec "$DOTNET" "{dll_bin}" "$@"\n')
+            os.chmod(shim, os.stat(shim).st_mode | stat.S_IEXEC)
+        else:
+            return (False, 'de4dotEx zip did not contain de4dotEx/de4dot executable or dll')
+        return (True, f"installed de4dotEx v{pin['version']} into {opt_dir}")
+    except Exception as exc:
+        return (False, f'de4dotEx install failed: {exc}')
+
+
+def install_netreactorslayer(tools_dir, download_url=None, expected_sha256=None):
+    opt_dir = os.path.join(tools_dir, 'opt', 'netreactorslayer')
+    bin_dir = get_bin_dir(tools_dir)
+    pin = PINNED_RELEASES['netreactorslayer']
+    try:
+        if download_url:
+            url, sha = download_url, expected_sha256
+        else:
+            plat = _platform_tag()
+            entry = pin['platforms'].get(plat)
+            if not entry:
+                return (False, f"no pinned NETReactorSlayer v{pin['version']} release for {plat or sys.platform}")
+            url, sha = entry
+        with tempfile.TemporaryDirectory() as tmp:
+            zpath = os.path.join(tmp, 'nrs.zip')
+            download_and_verify(url, zpath, expected_sha256=sha)
+            if os.path.exists(opt_dir):
+                shutil.rmtree(opt_dir)
+            _safe_extract_zip(zpath, opt_dir)
+        cli_bin = None
+        for dp, _, fs in os.walk(opt_dir):
+            if 'NETReactorSlayer.CLI' in fs:
+                cli_bin = os.path.join(dp, 'NETReactorSlayer.CLI')
+                break
+        if not cli_bin:
+            return (False, 'NETReactorSlayer archive did not contain NETReactorSlayer.CLI')
+        _link_executable(cli_bin, os.path.join(bin_dir, 'NETReactorSlayer.CLI'))
+        return (True, f"installed NETReactorSlayer v{pin['version']} into {opt_dir}")
+    except Exception as exc:
+        return (False, f'NETReactorSlayer install failed: {exc}')
+
+
+def install_asmresolver_clean(tools_dir):
+    dotnet = shutil.which('dotnet') or ('/snap/bin/dotnet' if os.access('/snap/bin/dotnet', os.X_OK) else None)
+    if not dotnet:
+        return (False, 'dotnet SDK not found on PATH')
+    repo_root = os.path.dirname(os.path.abspath(__file__))
+    csproj = os.path.join(repo_root, 'tools', 'asmresolver-clean', 'asmresolver-clean.csproj')
+    if not os.path.isfile(csproj):
+        return (False, f'csproj not found: {csproj}')
+    opt_dir = os.path.join(tools_dir, 'opt', 'asmresolver-clean')
+    bin_dir = get_bin_dir(tools_dir)
+    proc = subprocess.run([dotnet, 'publish', csproj, '-c', 'Release', '-o', opt_dir], capture_output=True, text=True)
+    dll_path = os.path.join(opt_dir, 'asmresolver-clean.dll')
+    if proc.returncode != 0 or not os.path.isfile(dll_path):
+        return (False, f'asmresolver-clean build failed: {(proc.stderr or proc.stdout).strip()}')
+    os.makedirs(bin_dir, exist_ok=True)
+    shim = os.path.join(bin_dir, 'asmresolver-clean')
+    with open(shim, 'w', encoding='utf-8') as fh:
+        fh.write(f'#!/bin/bash\nDOTNET="$(command -v dotnet 2>/dev/null || echo /snap/bin/dotnet)"\nexec "$DOTNET" "{dll_path}" "$@"\n')
+    os.chmod(shim, os.stat(shim).st_mode | stat.S_IEXEC)
+    return (True, f'built asmresolver-clean into {opt_dir}')
+
+
 def install_tool(tool_name, tools_dir=None):
     tdir = tools_dir or get_tools_dir()
     handlers = {
@@ -415,6 +549,9 @@ def install_tool(tool_name, tools_dir=None):
         'wabt': install_wabt,
         'upx': install_upx,
         'unluac': install_unluac,
+        'de4dotEx': install_de4dotex,
+        'netreactorslayer': install_netreactorslayer,
+        'asmresolver-clean': install_asmresolver_clean,
         'ilspycmd': install_ilspycmd,
         'pyc': install_pyc,
     }

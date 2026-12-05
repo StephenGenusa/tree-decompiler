@@ -18,6 +18,10 @@ decompiled/
 *.log
 *.tmp
 
+# C# helper build artifacts
+tools/*/bin/
+tools/*/obj/
+
 # OS & editors
 .DS_Store
 Thumbs.db

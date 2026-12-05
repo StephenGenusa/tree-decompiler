@@ -186,10 +186,10 @@ Install only the backends you need. Missing tools never break a run—files need
 | **Python `.pyc`** | Install [`pycdc`](https://github.com/zrax/pycdc) (recommended for Python 3.9+), or `pip install decompyle3 uncompyle6` |
 | **Lua `.luac`** | Install [`unluac`](https://sourceforge.net/projects/unluac/) (`unluac` wrapper or `UNLUAC_JAR=/path/to/unluac.jar`), or `luadec` |
 | **NSIS / Inno Setup / UPX** | `sudo apt install p7zip-full innoextract upx-ucl` (`7z` / `innoextract` / `upx`) |
-| **.NET Deobfuscation *(opt-in)*** | `de4dot` / `de4dot-cex` on `PATH`, or set `DOTNET_DEOBFUSCATOR="tool {in} {out}"` |
+| **.NET Deobfuscation *(opt-in)*** | `de4dotEx` (`GDATAAdvancedAnalytics/de4dotEx` v3.12.0 — includes ConfuserEx & safe default disabling dynamic execution), `NETReactorSlayer.CLI` (for `.NET Reactor`), `tools/asmresolver-clean` (pure-static `AsmResolver.DotNet 6.1.0` normalizer), or custom `DOTNET_DEOBFUSCATOR` |
 | **Electron `.asar` / Fat Mach-O / `.a` / `.lib` / `.NET Single-File` / `PyInstaller` / `Node SEA`** | Built-in pure Python (`unpackers.py`) — **no external tools needed** |
 
-> **Tip — on-demand user-space tool installer (off by default):** Pass `--auto-install-tools` (or `AUTO_INSTALL_TOOLS=1`) to automatically download and install only the missing user-space backends actually needed for your target folder (`jadx v1.5.7`, `wabt 1.0.42`, `upx v5.3.1`, `unluac 2023_12_24`, `ilspycmd 11.2.0.10050`, `decompyle3==3.9.3`/`uncompyle6==3.9.3`) into `~/.local/share/tree-decompiler/`. All archive/JAR downloads are locked to explicit official release URLs with **hardcoded SHA-256 verification**; never invokes `sudo`—system-only packages print exact install commands. Preview what would be installed without touching disk via `--dry-run --auto-install-tools`.
+> **Tip — on-demand user-space tool installer (off by default):** Pass `--auto-install-tools` (or `AUTO_INSTALL_TOOLS=1`) to automatically download and install only the missing user-space backends actually needed for your target folder (`jadx v1.5.7`, `wabt 1.0.42`, `upx v5.3.1`, `unluac 2023_12_24`, `de4dotEx v3.12.0`, `NETReactorSlayer v6.4.0.0`, `ilspycmd 11.2.0.10050`, `decompyle3==3.9.3`/`uncompyle6==3.9.3`) into `~/.local/share/tree-decompiler/`. All archive/JAR downloads are locked to explicit official release URLs with **hardcoded SHA-256 verification**; never invokes `sudo`—system-only packages print exact install commands. Preview what would be installed without touching disk via `--dry-run --auto-install-tools`.
 
 ---
 
@@ -263,11 +263,14 @@ HASH_INDEX=~/DecompileCache/global_hash_index.tsv ./decompile_many.sh ~/Drop1 ~/
 ### Opt-in `.NET` deobfuscation & automatic UPX unpacking
 
 - **UPX-packed native binaries** (PE/ELF/Mach-O) are detected statically; if `upx` is installed, temporary unpacked copies are written under `decompiled/unpacked/` and passed to Ghidra without modifying originals (disable with `UNPACK_UPX=0`).
-- **Obfuscated `.NET` DLLs** (ConfuserEx, Dotfuscator, SmartAssembly, Babel, .NET Reactor, etc.) are flagged with a static hint in Pre-Analysis. To run a `.NET` deobfuscation pre-pass (`de4dot-cex`, `de4dot`, or custom `DOTNET_DEOBFUSCATOR`) before `ilspycmd`:
+- **Obfuscated `.NET` DLLs** (ConfuserEx, Dotfuscator, SmartAssembly, Babel, .NET Reactor, etc.) are flagged with a static hint in Pre-Analysis. To run a `.NET` deobfuscation pre-pass before `ilspycmd`, pass `--deobfuscate` (automatically routes `.NET Reactor` → `NETReactorSlayer.CLI`, `ConfuserEx`/general → `de4dotEx` → `de4dot-cex` → `de4dot` → `asmresolver-clean`, or force one tool via `DEOBFUSCATOR_TOOL`):
 
 ```bash
 # Off by default — use only on trusted binaries or inside a sandbox
 ./decompile_many.sh --deobfuscate /path/to/ObfuscatedApp
+
+# Pure-static modern .NET 6-10 identifier normalizer (zero target code execution)
+DEOBFUSCATOR_TOOL=asmresolver ./decompile_many.sh --deobfuscate /path/to/ModernNetApp
 ```
 
 ### Auto-installing missing optional tools (off by default)
@@ -332,6 +335,7 @@ flowchart TD
 | `DECOMPILE_BUNDLES` | `1` | Unpack and decompile embedded pieces of PyInstaller/.NET Single-File/NSIS/Inno/Node SEA bundles (set `0` to skip) |
 | `UNPACK_UPX` | `1` | Unpack UPX-packed native binaries into temporary copies before Ghidra when `upx` is installed (set `0` to disable) |
 | `DEOBFUSCATE` | `0` | Set `1` (or pass `--deobfuscate`) to run `.NET` deobfuscation pre-pass before decompiling (off by default for safety) |
+| `DEOBFUSCATOR_TOOL` | `auto` | Force a specific `.NET` cleaner: `auto`, `de4dotEx`, `netreactorslayer`, `de4dot-cex`, `de4dot`, or `asmresolver` |
 | `DOTNET_DEOBFUSCATOR` | unset | Custom `.NET` deobfuscator command template, e.g. `mytool -i {in} -o {out}` |
 | `AUTO_INSTALL_TOOLS` | `0` | Set `1` (or pass `--auto-install-tools`) to lazily install missing user-space tools into `TREE_DECOMPILER_TOOLS_DIR` |
 | `TREE_DECOMPILER_TOOLS_DIR` | `~/.local/share/tree-decompiler` | Self-contained directory for auto-installed user-space tools and shims |
@@ -372,7 +376,8 @@ python3 ./unpackers.py asar /path/to/app.asar   /tmp/app_src
 | `unpackers.py` | Pure-Python unpackers (Fat Mach-O, `ar`, `.asar`, `.NET Single-File`, `PyInstaller`, `Node SEA`, NSIS/Inno, UPX) |
 | `ghidra_machines.py` | Parses Ghidra `Processors/` & `Extensions/` `.opinion` loader constraints |
 | `ghidra_one.sh` / `ghidra_job.sh` / `ghidra_queue.sh` | Single-binary and queued Ghidra headless runners |
-| `backends/{dotnet,deobfuscate_dotnet,jvm,wasm,pyc,lua}.sh` | Modular per-format decompiler & opt-in `.NET` deobfuscation backends |
+| `backends/{dotnet,deobfuscate_dotnet,jvm,wasm,pyc,lua}.sh` | Modular per-format decompiler & smart-routed `.NET` deobfuscation backends |
+| `tools/asmresolver-clean/` | Pure-static `.NET` 6–10 identifier/metadata cleaner built on `AsmResolver.DotNet 6.1.0` |
 | `ghidra_scripts/DecompileAll.java` | Ghidra post-script exporting `<program>.c` and `<program>.functions.tsv` |
 | `ghidra_scripts/SeedFunctions.java` | Manual Ghidra helper to create/name functions reached only through vtables (TSV: `hex_addr\tname\tA|T`) |
 

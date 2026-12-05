@@ -192,3 +192,35 @@ def test_install_upx_from_verified_tar_xz(tmp_path):
     shim = tools_dir / 'bin' / 'upx'
     assert shim.exists() and os.access(shim, os.X_OK)
     assert subprocess.check_output([str(shim)], text=True).strip() == 'upx-5.3.1-ok'
+
+
+def test_pinned_de4dotex_and_netreactorslayer_installers(tmp_path):
+    # Verify hardcoded 64-hex SHA-256 digests exist for de4dotEx and netreactorslayer
+    for name in ('de4dotEx', 'netreactorslayer'):
+        assert name in tool_installer.PINNED_RELEASES
+        for plat, (url, h) in tool_installer.PINNED_RELEASES[name]['platforms'].items():
+            assert url.startswith('https://')
+            assert len(h) == 64 and all(c in '0123456789abcdef' for c in h)
+
+    # Test install_de4dotex from mocked zip
+    z_de4 = tmp_path / 'de4dotEx-3.12.0-net10.0-linux-x64.zip'
+    with zipfile.ZipFile(z_de4, 'w') as zf:
+        zf.writestr('de4dot', '#!/bin/bash\necho "de4dotEx-ok"\n')
+    tools_dir = tmp_path / 'tools'
+    ok1, msg1 = tool_installer.install_de4dotex(
+        str(tools_dir), download_url=z_de4.as_uri(), expected_sha256=sha256_of(z_de4)
+    )
+    assert ok1, msg1
+    assert (tools_dir / 'bin' / 'de4dotEx').exists()
+    assert subprocess.check_output([str(tools_dir / 'bin' / 'de4dotEx')], text=True).strip() == 'de4dotEx-ok'
+
+    # Test install_netreactorslayer from mocked zip
+    z_nrs = tmp_path / 'NETReactorSlayer.CLI-net6.0-linux64.zip'
+    with zipfile.ZipFile(z_nrs, 'w') as zf:
+        zf.writestr('NETReactorSlayer.CLI', '#!/bin/bash\necho "nrs-ok"\n')
+    ok2, msg2 = tool_installer.install_netreactorslayer(
+        str(tools_dir), download_url=z_nrs.as_uri(), expected_sha256=sha256_of(z_nrs)
+    )
+    assert ok2, msg2
+    assert (tools_dir / 'bin' / 'NETReactorSlayer.CLI').exists()
+    assert subprocess.check_output([str(tools_dir / 'bin' / 'NETReactorSlayer.CLI')], text=True).strip() == 'nrs-ok'
