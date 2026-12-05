@@ -235,7 +235,7 @@ docker run --rm -it --network=none --cap-drop=ALL --security-opt=no-new-privileg
 **Notes & tips:**
 - **Output location & ownership:** `-v /path/to/MyApp:/work/MyApp` maps `/work/MyApp/decompiled/` inside the container directly to `/path/to/MyApp/decompiled/` on your host, and `--user "$(id -u):$(id -g)"` ensures generated files are owned by your user (not `root`). `--rm` removes only the container's internal ephemeral filesystem when finished.
 - **Live progress bar (`-it`):** Include `-it` (or `-t`) to allocate a TTY so you get the live pinned progress bar, active-worker timers, and clean `Ctrl-C` handling. Omit `-t` (e.g., in CI/cron/piped logs) and `tree-decompiler` automatically switches to clean plain log lines.
-- **Flags & env vars:** Pass any `decompile_many.sh` CLI flags (`--dry-run`, `--deobfuscate`, `--max-ghidra-mb 0`, `--no-progress`, multiple targets) **after** `tree-decompiler`, and any env vars (`-e JOBS=2`, `-e MAX_GHIDRA_MB=100`, `-e GHIDRA_TIMEOUT=1800`, `-e DOTNET_MODE=both`, `-e DEOBFUSCATOR_TOOL=asmresolver`, `-e DECOMPILE_BUNDLES=0`) **before** `tree-decompiler`.
+- **Flags & env vars:** Pass any `decompile_many.sh` CLI flags (`--dry-run`, `--deobfuscate`, `--max-ghidra-mb 0`, `--no-excludes`, `--exclude-file /work/my_exclude.txt`, `--no-progress`, multiple targets) **after** `tree-decompiler`, and any env vars (`-e JOBS=2`, `-e MAX_GHIDRA_MB=100`, `-e GHIDRA_TIMEOUT=1800`, `-e DOTNET_MODE=both`, `-e DEOBFUSCATOR_TOOL=asmresolver`, `-e DECOMPILE_BUNDLES=0`) **before** `tree-decompiler`.
 
 ---
 
@@ -377,6 +377,8 @@ flowchart TD
 | `GHIDRA_DECOMPILE_TIMEOUT` | `1800` | Graceful total decompile budget in seconds inside `DecompileAll.java` (flushes partial `.c` cleanly; `0` disables) |
 | `MAX_GHIDRA_MB` | `50` | Skip native binaries larger than N MB for Ghidra (override via `--max-ghidra-mb N`; set `0` for unlimited) |
 | `SKIP_RESOURCE_DLLS` | `1` | Skip zero-code `.NET` localization satellite assemblies (`*.resources.dll`) into `excluded.tsv` (set `0` to include) |
+| `USE_EXCLUDES` | `1` | Apply built-in `exclude.txt` runtime/system filters (set `0` or pass `--no-excludes` to include everything) |
+| `EXCLUDE_FILE` | unset | Path to an extra glob exclusion file (or pass `--exclude-file <path>`, repeatable) |
 | `GHIDRA_INSTALL_DIR` | auto-detected | Path to Ghidra installation root |
 | `GHIDRA_OPINION_DIR` | unset | Extra directory searched recursively for `*.opinion` files |
 | `GHIDRA_QUEUE_OUT` | unset | Append Ghidra jobs to this TSV queue file instead of running them immediately |
@@ -393,7 +395,7 @@ flowchart TD
 | `NO_PROGRESS` | `0` | Set `1` (or pass `--no-progress`) to disable interactive ANSI progress bars |
 | `UNLUAC_JAR` | unset | Path to `unluac.jar` for Lua bytecode when `unluac` is not on `PATH` |
 
-`exclude.txt` contains shell globs matched against `<folder-name>/<relpath>` (default rules skip `Downloads/*`, `*/ndp4*-kb*.exe`, and giant open-source runtimes like `*/libcef.*`, `*/Qt*WebEngineCore.*`, and `*/icudt*`, with optional commented Wine/Windows presets).
+`exclude.txt` contains case-insensitive shell globs matched against `<folder-name>/<relpath>` (including files unpacked from bundles). Default rules skip `.NET` BCL/WPF/WinForms (`*/System.*.dll`, `*/Microsoft.*.dll`, `*/mscorlib.dll`, etc.), `.NET` CoreCLR & MSVC/UCRT runtimes (`*/coreclr.dll`, `*/vcruntime140*.dll`, `*/api-ms-win-*.dll`, etc.), bundled Python/Tcl/Tk and common C/C++ OS libs (`*/libpython*.so*`, `*/libstdc++*.so*`, `*/libLLVM*.so*`, etc.), and giant embedded browser/ICU runtimes (`*/libcef.*`, `*/Qt*WebEngineCore.*`, `*/libicu*`), with optional commented presets for `*/drive_c/windows/*` and OpenSSL. Pass `--no-excludes` to disable defaults or `--exclude-file <path>` to add custom patterns without editing `exclude.txt`.
 
 ---
 

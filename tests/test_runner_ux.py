@@ -407,3 +407,114 @@ def test_ghidra_one_enforces_hard_timeout(tmp_path):
     )
     assert res.returncode == 0  # ghidra_one.sh reports exit=124 in TSV line
     assert 'exit=124' in res.stdout
+
+
+def test_exclude_txt_filters_unpacked_bundle_members_like_libpython(tmp_path):
+    from tests.fixtures import make_pyinstaller_bundle
+
+    ghidra = tmp_path / 'fake_ghidra'
+    make_fake_ghidra(ghidra)
+    fake_home = tmp_path / 'fake_home'
+    fake_home.mkdir()
+
+    target = tmp_path / 'PyApp'
+    target.mkdir()
+    bundle = make_pyinstaller_bundle(
+        [
+            ('libpython3.12.so.1.0', make_elf(bits=64, machine=0x3E, extra=b'CPYTHON'), b'b', True),
+            ('custom_ext.so', make_elf(bits=64, machine=0x3E, extra=b'APP_EXT'), b'b', True),
+        ],
+        pe=False,
+    )
+    (target / 'mytool').write_bytes(bundle)
+
+    env = {
+        'PATH': '/usr/bin:/bin',
+        'HOME': str(fake_home),
+        'GHIDRA_INSTALL_DIR': str(ghidra),
+        'JOBS': '2',
+        'LC_ALL': 'C',
+    }
+    res = subprocess.run(
+        [os.path.join(REPO, 'decompile_many.sh'), str(target)],
+        env=env, capture_output=True, text=True,
+    )
+    assert res.returncode == 0, f'stdout:\n{res.stdout}\nstderr:\n{res.stderr}'
+
+    dec = target / 'decompiled'
+    # libpython unpacked from PyInstaller must be excluded, while custom_ext.so is decompiled
+    assert not (dec / 'ghidra' / 'mytool' / 'libpython3.12.so.1.0.c').exists()
+    assert (dec / 'ghidra' / 'mytool' / 'custom_ext.so.c').is_file()
+    assert 'mytool/libpython3.12.so.1.0\telf' in (dec / 'excluded.tsv').read_text()
+
+
+def test_system_libs_excluded_by_default_and_overridable(tmp_path):
+    ghidra = tmp_path / 'fake_ghidra'
+    make_fake_ghidra(ghidra)
+    bin_dir = tmp_path / 'bin'
+    bin_dir.mkdir()
+    fake_home = tmp_path / 'fake_home'
+    fake_home.mkdir()
+    make_tool(bin_dir, 'ilspycmd', '''
+outdir=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -o) outdir="$2"; shift 2 ;;
+    *) shift ;;
+  esac
+done
+mkdir -p "$outdir"
+echo "class Ok {}" > "$outdir/Ok.cs"
+''')
+
+    target = tmp_path / 'WinApp'
+    (target / 'System').mkdir(parents=True)
+    (target / 'System' / 'System.Threading.Thread.dll').write_bytes(make_pe(machine=0x014C, pe64=False, clr_flags=1, overlay=b'T1'))
+    (target / 'System' / 'Microsoft.Win32.Primitives.dll').write_bytes(make_pe(machine=0x014C, pe64=False, clr_flags=1, overlay=b'T2'))
+    (target / 'VCRUNTIME140.dll').write_bytes(make_pe(machine=0x8664, pe64=True, overlay=b'CRT'))
+    (target / 'coreclr.dll').write_bytes(make_pe(machine=0x8664, pe64=True, overlay=b'CLR'))
+    (target / 'MyApp.Core.dll').write_bytes(make_pe(machine=0x014C, pe64=False, clr_flags=1, overlay=b'APP'))
+
+    env = {
+        'PATH': f'{bin_dir}:/usr/bin:/bin',
+        'HOME': str(fake_home),
+        'GHIDRA_INSTALL_DIR': str(ghidra),
+        'JOBS': '2',
+        'LC_ALL': 'C',
+    }
+    res = subprocess.run(
+        [os.path.join(REPO, 'decompile_many.sh'), str(target)],
+        env=env, capture_output=True, text=True,
+    )
+    assert res.returncode == 0, res.stderr
+
+    dec = target / 'decompiled'
+    excl = (dec / 'excluded.tsv').read_text()
+    assert 'System/System.Threading.Thread.dll\tmanaged' in excl
+    assert 'System/Microsoft.Win32.Primitives.dll\tmanaged' in excl
+    assert 'VCRUNTIME140.dll\tnative' in excl
+    assert 'coreclr.dll\tnative' in excl
+    assert not (dec / 'ghidra' / 'VCRUNTIME140.dll.c').exists()
+    assert not (dec / 'ghidra' / 'coreclr.dll.c').exists()
+    assert (dec / 'csharp' / 'MyApp.Core' / 'Ok.cs').is_file()
+
+    # --no-excludes includes them on re-run without editing exclude.txt
+    res2 = subprocess.run(
+        [os.path.join(REPO, 'decompile_many.sh'), '--no-excludes', str(target)],
+        env=env, capture_output=True, text=True,
+    )
+    assert res2.returncode == 0, res2.stderr
+    assert (dec / 'csharp' / 'System' / 'System.Threading.Thread' / 'Ok.cs').is_file()
+    assert (dec / 'ghidra' / 'VCRUNTIME140.dll.c').is_file()
+
+    # --exclude-file adds custom globs cleanly
+    custom_excl = tmp_path / 'custom_exclude.txt'
+    custom_excl.write_text('*/CustomSkip.dll\n')
+    (target / 'CustomSkip.dll').write_bytes(make_pe(machine=0x8664, pe64=True, overlay=b'SKIPME'))
+    res3 = subprocess.run(
+        [os.path.join(REPO, 'decompile_many.sh'), '--exclude-file', str(custom_excl), str(target)],
+        env=env, capture_output=True, text=True,
+    )
+    assert res3.returncode == 0, res3.stderr
+    assert not (dec / 'ghidra' / 'CustomSkip.dll.c').exists()
+    assert 'CustomSkip.dll\tnative' in (dec / 'excluded.tsv').read_text()

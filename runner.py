@@ -212,10 +212,9 @@ def detect_tools():
     }
 
 
-def load_exclude_globs():
+def _read_glob_file(path):
     globs = []
-    path = os.path.join(SCRIPT_DIR, 'exclude.txt')
-    if not os.path.isfile(path):
+    if not path or not os.path.isfile(path):
         return globs
     with open(path, 'r', encoding='utf-8', errors='replace') as fh:
         for line in fh:
@@ -225,8 +224,19 @@ def load_exclude_globs():
     return globs
 
 
+def load_exclude_globs(use_defaults=True, extra_files=()):
+    globs = []
+    if use_defaults:
+        globs.extend(_read_glob_file(os.path.join(SCRIPT_DIR, 'exclude.txt')))
+    for p in extra_files:
+        if p:
+            globs.extend(_read_glob_file(p))
+    return globs
+
+
 def is_excluded(rel_with_sub, globs):
-    return any(fnmatch.fnmatchcase(rel_with_sub, g) for g in globs)
+    low = rel_with_sub.lower()
+    return any(fnmatch.fnmatchcase(low, g.lower()) for g in globs)
 
 
 def sha256_file(path):
@@ -317,8 +327,9 @@ def _ghidra_cap_reason(max_ghidra_mb):
 
 
 def build_plan(targets, supported_set, tools, jobs, maxmem, cpus, ghidra_dir, ghidra_ver, extensions, ui,
-               deobfuscate=False, unpack_upx=True, max_ghidra_mb=50.0, skip_resource_dlls=True, pre_scanned=None):
-    exclude_globs = load_exclude_globs()
+               deobfuscate=False, unpack_upx=True, max_ghidra_mb=50.0, skip_resource_dlls=True,
+               use_excludes=True, exclude_files=(), pre_scanned=None):
+    exclude_globs = load_exclude_globs(use_defaults=use_excludes, extra_files=exclude_files)
     decompile_bundles = os.environ.get('DECOMPILE_BUNDLES', '1') != '0'
     shared_index_path = os.environ.get('HASH_INDEX', '').strip()
     max_ghidra_bytes = int(max_ghidra_mb * 1024 * 1024) if max_ghidra_mb and max_ghidra_mb > 0 else 0
@@ -552,6 +563,7 @@ def build_plan(targets, supported_set, tools, jobs, maxmem, cpus, ghidra_dir, gh
         'max_ghidra_mb': max_ghidra_mb,
         'max_ghidra_bytes': max_ghidra_bytes,
         'skip_resource_dlls': skip_resource_dlls,
+        'exclude_globs': exclude_globs,
         'supported_set': supported_set,
         'scanned_cache': scanned_cache,
     }
@@ -716,6 +728,7 @@ def run_fast_phase(plan, ui):
     max_ghidra_bytes = plan.get('max_ghidra_bytes', 0)
     max_ghidra_mb = plan.get('max_ghidra_mb', 50.0)
     skip_resource_dlls = plan.get('skip_resource_dlls', True)
+    exclude_globs = plan.get('exclude_globs') if plan.get('exclude_globs') is not None else load_exclude_globs()
 
     if not fast_jobs:
         return extra_ghidra_jobs, containers, fast_ok, fast_fail, runtime_unsup
@@ -885,8 +898,16 @@ def run_fast_phase(plan, ui):
             all_ok = True
             queued_mrels = []
             inner_decompiled = 0
+            inner_excluded = 0
             for mkind, mmach, mfmt, msize, mrel in inner_items:
                 full_mrel = f'{rel}/{mrel}'
+                if is_excluded(f'{sub}/{full_mrel}', exclude_globs) or (
+                    skip_resource_dlls and mkind == 'managed' and mrel.lower().endswith('.resources.dll')
+                ):
+                    with open(os.path.join(out, 'excluded.tsv'), 'a', encoding='utf-8') as fh:
+                        fh.write(f'{full_mrel}\t{mkind}\n')
+                    inner_excluded += 1
+                    continue
                 if mkind in ('native', 'elf', 'macho', 'coff'):
                     mgfmt = 'pe' if mkind == 'native' else mkind
                     if max_ghidra_bytes > 0 and msize > max_ghidra_bytes:
@@ -908,8 +929,6 @@ def run_fast_phase(plan, ui):
                         runtime_unsup[reason] += 1
                         all_ok = False
                 elif mkind in ('managed', 'mixed'):
-                    if skip_resource_dlls and mkind == 'managed' and mrel.lower().endswith('.resources.dll'):
-                        continue
                     inner_hint = unpackers.detect_dotnet_obfuscator(os.path.join(exroot, full_mrel)) or ''
                     dcmd = [os.path.join(SCRIPT_DIR, 'backends', 'dotnet.sh'), exroot, out, full_mrel]
                     if inner_hint:
@@ -973,9 +992,10 @@ def run_fast_phase(plan, ui):
                         all_ok = False
 
             fast_ok += 1
+            excl_note = f', {inner_excluded} excluded' if inner_excluded else ''
             ui.log_line(
                 f'  ✓ {rel} ({progress.format_bytes(size)}) — unpacked {fmt} '
-                f'({cnt} files, {inner_decompiled} fast + {len(queued_mrels)} Ghidra) in {progress.format_duration(dur)}'
+                f'({cnt} files, {inner_decompiled} fast + {len(queued_mrels)} Ghidra{excl_note}) in {progress.format_duration(dur)}'
             )
             if all_ok:
                 if queued_mrels:
@@ -1342,6 +1362,10 @@ def main(argv=None):
                     help='Run opt-in .NET deobfuscator pre-pass (de4dot/custom) before decompiling (default: off)')
     ap.add_argument('--max-ghidra-mb', type=float, default=None,
                     help='Skip native binaries larger than N MB for Ghidra (default: 50 or MAX_GHIDRA_MB env; 0 = unlimited)')
+    ap.add_argument('--no-excludes', action='store_true',
+                    help='Disable default exclude.txt runtime/system library filters (or set USE_EXCLUDES=0)')
+    ap.add_argument('--exclude-file', action='append', default=[], metavar='FILE',
+                    help='Additional glob exclusion file(s) to apply alongside exclude.txt (or set EXCLUDE_FILE)')
     ap.add_argument('--run-queue', metavar='QUEUE_FILE', help='Run a previously saved GHIDRA_QUEUE_OUT file')
     args = ap.parse_args(argv)
 
@@ -1357,6 +1381,14 @@ def main(argv=None):
     unpack_upx = os.environ.get('UNPACK_UPX', '1') != '0'
     max_ghidra_mb = args.max_ghidra_mb if args.max_ghidra_mb is not None else float(os.environ.get('MAX_GHIDRA_MB', '50'))
     skip_resource_dlls = os.environ.get('SKIP_RESOURCE_DLLS', '1') != '0'
+    use_excludes = (not args.no_excludes) and os.environ.get('USE_EXCLUDES', '1') != '0'
+    exclude_files = list(args.exclude_file)
+    if os.environ.get('EXCLUDE_FILE'):
+        exclude_files.append(os.environ['EXCLUDE_FILE'])
+    for ef in exclude_files:
+        if not os.path.isfile(ef):
+            print(f'error: exclude file not found: {ef}', file=sys.stderr)
+            return 1
     if deobfuscate:
         os.environ['DEOBFUSCATE'] = '1'
 
@@ -1398,6 +1430,7 @@ def main(argv=None):
         args.targets, supported_set, tools, jobs, maxmem, cpus, ghidra_dir, ghidra_ver, extensions, ui,
         deobfuscate=deobfuscate, unpack_upx=unpack_upx,
         max_ghidra_mb=max_ghidra_mb, skip_resource_dlls=skip_resource_dlls,
+        use_excludes=use_excludes, exclude_files=exclude_files,
     )
 
     install_plan = tool_installer.plan_missing_tools(plan['needed_kinds'], tools) if auto_install else []
@@ -1427,6 +1460,7 @@ def main(argv=None):
                 args.targets, supported_set, tools, jobs, maxmem, cpus, ghidra_dir, ghidra_ver, extensions, ui,
                 deobfuscate=deobfuscate, unpack_upx=unpack_upx,
                 max_ghidra_mb=max_ghidra_mb, skip_resource_dlls=skip_resource_dlls,
+                use_excludes=use_excludes, exclude_files=exclude_files,
                 pre_scanned=plan['scanned_cache'],
             )
 

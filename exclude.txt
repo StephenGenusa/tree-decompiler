@@ -1,6 +1,69 @@
-# Binaries never decompiled: shell globs matched against <folder>/<path inside it>.
+# Binaries never decompiled: case-insensitive shell globs matched against <folder>/<path inside it>
+# (also applied to files unpacked from PyInstaller, AppImage, .NET Single-File, NSIS, and Inno bundles).
+# Override at runtime with --no-excludes (USE_EXCLUDES=0) or add custom rules via --exclude-file <path>.
 Downloads/*
 */ndp4*-kb*.exe
+
+# .NET Base Class Library (BCL), WPF, WinForms & Microsoft framework assemblies
+*/mscorlib.dll
+*/netstandard.dll
+*/System.dll
+*/System.*.dll
+*/Microsoft.*.dll
+*/WindowsBase.dll
+*/PresentationCore.dll
+*/PresentationFramework*.dll
+*/ReachFramework.dll
+*/UIAutomation*.dll
+*/WindowsFormsIntegration.dll
+*/DirectWriteForwarder.dll
+
+# .NET CoreCLR & Visual C++ / UCRT native runtimes
+*/coreclr.dll
+*/clrjit.dll
+*/hostfxr.dll
+*/hostpolicy.dll
+*/mscordaccore*.dll
+*/mscordbi.dll
+*/createdump.exe
+*/libcoreclr*.so*
+*/libclrjit*.so*
+*/libhostfxr*.so*
+*/libhostpolicy*.so*
+*/wpfgfx_cor3.dll
+*/D3DCompiler_47_cor3.dll
+*/PenImc_cor3.dll
+*/vcruntime140*.dll
+*/msvcp140*.dll
+*/msvcr*.dll
+*/concrt140.dll
+*/ucrtbase.dll
+*/vccorlib140.dll
+*/api-ms-win-*.dll
+
+# Standard Python / Tcl / Tk runtimes (commonly bundled by PyInstaller / AppImage)
+*/libpython*.so*
+*/python2*.dll
+*/python3*.dll
+*/lib-dynload/*
+*/libtcl*.so*
+*/libtk*.so*
+
+# Standard C/C++ & low-level OS compression/terminal/database runtimes
+*/libstdc++*.so*
+*/libgcc_s*.so*
+*/libffi*.so*
+*/libz.so*
+*/libbz2*.so*
+*/liblzma*.so*
+*/libzstd*.so*
+*/libexpat*.so*
+*/libmpdec*.so*
+*/libreadline*.so*
+*/libncurses*.so*
+*/libtinfo*.so*
+*/libsqlite3*.so*
+*/libLLVM*.so*
 
 # Giant open-source embedded browser / ICU data runtimes (rarely useful to decompile)
 */libcef.dll
@@ -9,8 +72,11 @@ Downloads/*
 */Qt6WebEngineCore.*
 */icudt*.dll
 */icudt*.so*
+*/libicu*.so*
+*/icuuc*.dll
+*/icuin*.dll
 
-# Optional presets (uncomment if scanning a Wine bottle or full .NET Framework tree):
+# Optional presets (uncomment if scanning a Wine bottle or crypto libraries you don't need):
 # */drive_c/windows/*
-*/Microsoft.*.dll
-*/System.*.dll
+# */libssl*.so*
+# */libcrypto*.so*
