@@ -196,22 +196,46 @@ Install only the backends you need. Missing tools never break a run—files need
 
 ## Docker (Offline `--network=none` Sandbox)
 
-A multi-stage [Dockerfile](Dockerfile) pre-installs JDK 25 (for Ghidra 12.2 + `jadx`/`unluac`), the `.NET 10` runtime (`ilspycmd`, `asmresolver-clean`), `7z`, `innoextract`, `monodis`, and all SHA-256-verified user-space backends (`jadx`, `wabt`, `upx`, `unluac`, `de4dotEx`, `NETReactorSlayer.CLI`, `pycdc`, `uncompyle6`/`decompyle3`) at **build time** (keeping C++/.NET build tools out of the final runtime image) so runtime runs completely offline:
+A multi-stage [Dockerfile](Dockerfile) pre-installs JDK 25 (for Ghidra 12.2 + `jadx`/`unluac`), the `.NET 10` runtime (`ilspycmd`, `asmresolver-clean`), `7z`, `innoextract`, `monodis`, and all SHA-256-verified user-space backends (`jadx`, `wabt`, `upx`, `unluac`, `de4dotEx`, `NETReactorSlayer.CLI`, `pycdc`, `uncompyle6`/`decompyle3`) at **build time** (keeping C++/.NET build tools out of the final runtime image) so runtime runs completely offline.
+
+### 1. Build once (network used during build only)
 
 ```bash
-# 1. Build once (requires network during build only)
 docker build -t tree-decompiler .
-
-# 2. Run completely offline (--network=none), mounting your host Ghidra read-only
-docker run --rm --network=none --cap-drop=ALL --security-opt=no-new-privileges \
-  --user "$(id -u):$(id -g)" \
-  -v ~/Projects/ghidra_12.2_PUBLIC:/opt/ghidra:ro \
-  -v /path/to/MyApp:/work/MyApp \
-  tree-decompiler /work/MyApp
 ```
 
-- Pass `--dry-run`, `--deobfuscate`, or `-e JOBS=2 -e KEEP_GHIDRA_PROJECTS=0` right after `tree-decompiler` as usual.
-- Because the container runs with `--rm --network=none` and drops all Linux capabilities, it is ideal for isolating `--deobfuscate` or untrusted binaries (and outputs still land in `/path/to/MyApp/decompiled/` owned by your host UID/GID).
+### 2. Run completely offline (`--network=none`)
+
+Environment variables (`-e ...`) go **before** the image name `tree-decompiler`; CLI flags (`--dry-run`, `--deobfuscate`, `--no-progress`, target paths) go **after** it:
+
+```bash
+docker run --rm -it --network=none --cap-drop=ALL --security-opt=no-new-privileges \
+  --user "$(id -u):$(id -g)" \
+  -e JOBS=2 -e KEEP_GHIDRA_PROJECTS=0 \
+  -v ~/Projects/ghidra_12.2_PUBLIC:/opt/ghidra:ro \
+  -v /path/to/MyApp:/work/MyApp \
+  tree-decompiler --deobfuscate /work/MyApp
+```
+
+### 3. Hardened mode with read-only originals (recommended for untrusted binaries)
+
+Pre-create `decompiled/` and stack a read-only mount for the source tree with a read-write mount for `decompiled/` only—outputs still land in `/path/to/MyApp/decompiled/`, while Docker enforces that original files cannot be modified:
+
+```bash
+mkdir -p /path/to/MyApp/decompiled
+docker run --rm -it --network=none --cap-drop=ALL --security-opt=no-new-privileges \
+  --user "$(id -u):$(id -g)" \
+  -e JOBS=2 -e KEEP_GHIDRA_PROJECTS=0 \
+  -v ~/Projects/ghidra_12.2_PUBLIC:/opt/ghidra:ro \
+  -v /path/to/MyApp:/work/MyApp:ro \
+  -v /path/to/MyApp/decompiled:/work/MyApp/decompiled:rw \
+  tree-decompiler --deobfuscate /work/MyApp
+```
+
+**Notes & tips:**
+- **Output location & ownership:** `-v /path/to/MyApp:/work/MyApp` maps `/work/MyApp/decompiled/` inside the container directly to `/path/to/MyApp/decompiled/` on your host, and `--user "$(id -u):$(id -g)"` ensures generated files are owned by your user (not `root`). `--rm` removes only the container's internal ephemeral filesystem when finished.
+- **Live progress bar (`-it`):** Include `-it` (or `-t`) to allocate a TTY so you get the live pinned progress bar, active-worker timers, and clean `Ctrl-C` handling. Omit `-t` (e.g., in CI/cron/piped logs) and `tree-decompiler` automatically switches to clean plain log lines.
+- **Flags & env vars:** Pass any `decompile_many.sh` CLI flags (`--dry-run`, `--deobfuscate`, `--no-progress`, multiple targets) **after** `tree-decompiler`, and any env vars (`-e JOBS=2`, `-e DOTNET_MODE=both`, `-e DEOBFUSCATOR_TOOL=asmresolver`, `-e DECOMPILE_BUNDLES=0`) **before** `tree-decompiler`.
 
 ---
 
