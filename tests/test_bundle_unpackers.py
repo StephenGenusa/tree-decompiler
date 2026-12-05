@@ -127,3 +127,38 @@ echo "payload" > "$outdir/app.bin"
     cnt3, status3 = unpackers.extract_bundle(str(nsis), 'NSIS-PE', str(tmp_path / 'nsis_out2'))
     assert status3 == 'ok' and cnt3 == 1
     assert (tmp_path / 'nsis_out2' / 'app.bin').is_file()
+
+
+def test_extract_appimage_static_unsquashfs(tmp_path, monkeypatch):
+    from tests.fixtures import make_appimage
+
+    ai = tmp_path / 'demo.AppImage'
+    ai.write_bytes(make_appimage(machine=0x3E, appimage_type=2, sqfs_offset=8192))
+
+    fake_bin = tmp_path / 'bin'
+    fake_bin.mkdir()
+    monkeypatch.setenv('PATH', str(fake_bin))
+
+    # Without unsquashfs -> reports missing_tool:unsquashfs (never executes the AppImage!)
+    cnt0, st0 = unpackers.extract_bundle(str(ai), 'APPIMAGE-ELF', str(tmp_path / 'out0'))
+    assert cnt0 == 0 and st0 == 'missing_tool:unsquashfs'
+
+    # With fake unsquashfs -> receives -o 8192 and extracts payload
+    unsq = fake_bin / 'unsquashfs'
+    unsq.write_text('''#!/bin/bash
+off=""; outdir=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -o) off="$2"; shift 2 ;;
+    -d) outdir="$2"; shift 2 ;;
+    *) shift ;;
+  esac
+done
+[ "$off" = "8192" ] || { echo "wrong offset: $off" >&2; exit 2; }
+/bin/mkdir -p "$outdir/usr/bin"
+echo "extracted" > "$outdir/usr/bin/app"
+''')
+    unsq.chmod(unsq.stat().st_mode | stat.S_IEXEC)
+    cnt1, st1 = unpackers.extract_bundle(str(ai), 'APPIMAGE-ELF', str(tmp_path / 'out1'))
+    assert st1 == 'ok' and cnt1 == 1
+    assert (tmp_path / 'out1' / 'usr' / 'bin' / 'app').is_file()

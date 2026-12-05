@@ -7,6 +7,7 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from tests.fixtures import (
+    make_appimage,
     make_ar_archive,
     make_asar,
     make_coff_obj,
@@ -235,6 +236,14 @@ def test_classify_packaged_bundles(tmp_path):
     p_sea = tmp_path / 'node_app.exe'
     p_sea.write_bytes(make_pe(machine=0x8664, overlay=b'\x00' * 16 + b'NODE_SEA_BLOB' + b'\x00' * 32))
     assert classify.classify_file(str(p_sea)) == ('bundle', '0x8664', 'NODE-SEA-PE')
+
+    p_ai2 = tmp_path / 'wine.AppImage'
+    p_ai2.write_bytes(make_appimage(machine=0x3E, appimage_type=2))
+    assert classify.classify_file(str(p_ai2)) == ('bundle', '0x3e', 'APPIMAGE-ELF')
+
+    p_ai1 = tmp_path / 'old.AppImage'
+    p_ai1.write_bytes(make_appimage(machine=0x3E, appimage_type=1))
+    assert classify.classify_file(str(p_ai1)) == ('bundle', '0x3e', 'APPIMAGE-ELF')
 
 
 def test_cli_skips_symlinks_and_skip_dir(tmp_path):

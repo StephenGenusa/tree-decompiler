@@ -525,6 +525,82 @@ def extract_node_sea(path, out_dir):
         return 1
 
 
+def _find_appimage_squashfs_offset(path):
+    """Locate the SquashFS superblock offset inside an AppImage without executing it."""
+    file_size = os.path.getsize(path)
+    if file_size < 64:
+        return None
+    with open(path, 'rb') as fh:
+        hdr = fh.read(64)
+        if len(hdr) < 52 or hdr[:4] != b'\x7fELF':
+            return None
+        ei_class = hdr[4]
+        endian = '<' if hdr[5] == 1 else '>'
+        elf_end = 0
+        if ei_class == 2 and len(hdr) >= 64:
+            e_shoff = struct.unpack_from(endian + 'Q', hdr, 40)[0]
+            e_shentsize, e_shnum = struct.unpack_from(endian + 'HH', hdr, 58)
+            if e_shoff > 0 and e_shnum > 0:
+                elf_end = e_shoff + e_shentsize * e_shnum
+        elif ei_class == 1 and len(hdr) >= 52:
+            e_shoff = struct.unpack_from(endian + 'I', hdr, 32)[0]
+            e_shentsize, e_shnum = struct.unpack_from(endian + 'HH', hdr, 46)
+            if e_shoff > 0 and e_shnum > 0:
+                elf_end = e_shoff + e_shentsize * e_shnum
+
+        # Fast path: AppImage Type 2 appends SquashFS directly at the end of the ELF runtime
+        if 0 < elf_end < file_size - 4:
+            fh.seek(elf_end)
+            if fh.read(4) in (b'hsqs', b'sqsh'):
+                return elf_end
+
+        # Fallback scan from end of ELF (or 4096) for SquashFS superblock magic
+        start_pos = max(4096, elf_end) if elf_end < file_size else 4096
+        chunk_size = 4 * 1024 * 1024
+        pos = start_pos
+        fallback_off = None
+        while pos < file_size:
+            fh.seek(pos)
+            buf = fh.read(chunk_size + 64)
+            if not buf:
+                break
+            search_limit = min(len(buf), chunk_size)
+            for magic, sq_end in ((b'hsqs', '<'), (b'sqsh', '>')):
+                idx = buf.find(magic, 0, search_limit)
+                while idx != -1:
+                    cand = pos + idx
+                    if fallback_off is None:
+                        fallback_off = cand
+                    if idx + 32 <= len(buf):
+                        s_major, s_minor = struct.unpack_from(sq_end + 'HH', buf, idx + 28)
+                        if s_major == 4 and s_minor == 0:
+                            return cand
+                    idx = buf.find(magic, idx + 1, search_limit)
+            if pos + chunk_size >= file_size:
+                break
+            pos += chunk_size
+        return fallback_off
+
+
+def extract_appimage(path, out_dir):
+    """Statically unpack an AppImage via unsquashfs -o <offset> (never executes the AppImage)."""
+    tool = shutil.which('unsquashfs')
+    if not tool:
+        return (0, 'missing_tool:unsquashfs')
+    sqfs_off = _find_appimage_squashfs_offset(path)
+    if sqfs_off is None:
+        return (0, 'not_a_bundle')
+    os.makedirs(out_dir, exist_ok=True)
+    proc = subprocess.run(
+        [tool, '-f', '-o', str(sqfs_off), '-d', out_dir, path],
+        capture_output=True,
+    )
+    cnt = _count_files(out_dir)
+    if cnt > 0:
+        return (cnt, 'ok')
+    return (0, 'not_a_bundle' if proc.returncode != 0 else 'not_a_bundle')
+
+
 def _count_files(root):
     total = 0
     for _, _, fs in os.walk(root):
@@ -534,6 +610,9 @@ def _count_files(root):
 
 def extract_bundle(path, fmt, out_dir):
     """Dispatch bundle extraction by fmt. Returns (extracted_file_count, status)."""
+    if fmt.startswith('APPIMAGE'):
+        return extract_appimage(path, out_dir)
+
     if fmt.startswith('DOTNET-SINGLEFILE'):
         cnt = extract_dotnet_singlefile(path, out_dir)
         return (cnt, 'ok' if cnt > 0 else 'not_a_bundle')

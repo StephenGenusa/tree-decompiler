@@ -64,9 +64,9 @@ flowchart LR
     Dispatch -->|"asar"| Asar["unpackers.py asar"]
     Asar --> OutAsar["decompiled/asar/"]
 
-    Dispatch -->|"bundle (PyInstaller, .NET Single-File, NSIS, Inno, Node SEA)"| Bundle{"DECOMPILE_BUNDLES=1? (default)"}
+    Dispatch -->|"bundle (PyInstaller, .NET Single-File, AppImage, NSIS, Inno, Node SEA)"| Bundle{"DECOMPILE_BUNDLES=1? (default)"}
     Bundle -->|No| Unsup
-    Bundle -->|Yes| UnpackBundle["unpackers.py bundle (pure Python + 7z / innoextract)"]
+    Bundle -->|Yes| UnpackBundle["unpackers.py bundle (pure Python + 7z / innoextract / unsquashfs)"]
     UnpackBundle -->|"Embedded pieces"| Dispatch
     UnpackBundle -->|"False positive (no payload)"| ProcCheck
 
@@ -95,7 +95,7 @@ flowchart LR
 | **Python Bytecode** (`.pyc`) | `pyc` | Version magic + `\r\n` + marshal `TYPE_CODE` | `pycdc` (Decompyle++, all versions) → `uncompyle6` / `decompyle3` rescue on ≤ 3.8 | `python/<stem>.py` |
 | **Lua Bytecode** (`.luac`) | `lua` | `\x1bLua` (5.x) | `unluac` (or `UNLUAC_JAR`) → `luadec` | `lua/<stem>.lua` |
 | **Electron Archives** (`.asar`) | `asar` | Chromium pickle + JSON `{"files":...}` | Pure-Python extractor (with path-traversal guard) | `asar/<stem>/` |
-| **Packaged Native Bundles** | `bundle` | PyInstaller, .NET Single-File, NSIS, Inno Setup, Node SEA | Unpacked (pure Python for .NET/PyInstaller/SEA; `7z` for NSIS; `innoextract` for Inno) → every embedded piece decompiled (`DECOMPILE_BUNDLES=1` default; false positives fall back to Ghidra) | `extracted/<relpath>/` + mirrored `csharp/`, `python/`, `ghidra/`, etc. |
+| **Packaged Native Bundles** | `bundle` | PyInstaller, .NET Single-File, AppImage (`AI\x01`/`AI\x02`), NSIS, Inno Setup, Node SEA | Unpacked (pure Python for .NET/PyInstaller/SEA; `unsquashfs -o` statically for AppImage; `7z` for NSIS; `innoextract` for Inno) → every embedded piece decompiled (`DECOMPILE_BUNDLES=1` default) | `extracted/<relpath>/` + mirrored `csharp/`, `python/`, `ghidra/`, etc. |
 
 **Design notes:**
 - **Symlinks are always skipped** so scanning an extracted Linux rootfs never follows absolute symlinks onto your host filesystem.
@@ -186,7 +186,7 @@ Install only the backends you need. Missing tools never break a run—files need
 | **WebAssembly** | `sudo apt install wabt` (`wasm-decompile`, `wasm2c`, `wasm-objdump`) |
 | **Python `.pyc`** | Install [`pycdc`](https://github.com/zrax/pycdc) (recommended for Python 3.9+), or `pip install decompyle3 uncompyle6` |
 | **Lua `.luac`** | Install [`unluac`](https://sourceforge.net/projects/unluac/) (`unluac` wrapper or `UNLUAC_JAR=/path/to/unluac.jar`), or `luadec` |
-| **NSIS / Inno Setup / UPX** | `sudo apt install p7zip-full innoextract upx-ucl` (`7z` / `innoextract` / `upx`) |
+| **NSIS / Inno Setup / AppImage / UPX** | `sudo apt install p7zip-full innoextract squashfs-tools upx-ucl` (`7z` / `innoextract` / `unsquashfs` / `upx`) |
 | **.NET Deobfuscation *(opt-in)*** | `de4dotEx` (`GDATAAdvancedAnalytics/de4dotEx` v3.12.0 — includes ConfuserEx & safe default disabling dynamic execution), `NETReactorSlayer.CLI` (for `.NET Reactor`), `tools/asmresolver-clean` (pure-static `AsmResolver.DotNet 6.1.0` normalizer), or custom `DOTNET_DEOBFUSCATOR` |
 | **Electron `.asar` / Fat Mach-O / `.a` / `.lib` / `.NET Single-File` / `PyInstaller` / `Node SEA`** | Built-in pure Python (`unpackers.py`) — **no external tools needed** |
 
@@ -196,7 +196,7 @@ Install only the backends you need. Missing tools never break a run—files need
 
 ## Docker (Offline `--network=none` Sandbox)
 
-A multi-stage [Dockerfile](Dockerfile) pre-installs JDK 25 (for Ghidra 12.2 + `jadx`/`unluac`), the `.NET 10` runtime (`ilspycmd`, `asmresolver-clean`), `7z`, `innoextract`, `monodis`, and all SHA-256-verified user-space backends (`jadx`, `wabt`, `upx`, `unluac`, `de4dotEx`, `NETReactorSlayer.CLI`, `pycdc`, `uncompyle6`/`decompyle3`) at **build time** (keeping C++/.NET build tools out of the final runtime image) so runtime runs completely offline.
+A multi-stage [Dockerfile](Dockerfile) pre-installs JDK 25 (for Ghidra 12.2 + `jadx`/`unluac`), the `.NET 10` runtime (`ilspycmd`, `asmresolver-clean`), `7z`, `innoextract`, `unsquashfs`, `monodis`, and all SHA-256-verified user-space backends (`jadx`, `wabt`, `upx`, `unluac`, `de4dotEx`, `NETReactorSlayer.CLI`, `pycdc`, `uncompyle6`/`decompyle3`) at **build time** (keeping C++/.NET build tools out of the final runtime image) so runtime runs completely offline.
 
 ### 1. Build once (network used during build only)
 
@@ -235,7 +235,7 @@ docker run --rm -it --network=none --cap-drop=ALL --security-opt=no-new-privileg
 **Notes & tips:**
 - **Output location & ownership:** `-v /path/to/MyApp:/work/MyApp` maps `/work/MyApp/decompiled/` inside the container directly to `/path/to/MyApp/decompiled/` on your host, and `--user "$(id -u):$(id -g)"` ensures generated files are owned by your user (not `root`). `--rm` removes only the container's internal ephemeral filesystem when finished.
 - **Live progress bar (`-it`):** Include `-it` (or `-t`) to allocate a TTY so you get the live pinned progress bar, active-worker timers, and clean `Ctrl-C` handling. Omit `-t` (e.g., in CI/cron/piped logs) and `tree-decompiler` automatically switches to clean plain log lines.
-- **Flags & env vars:** Pass any `decompile_many.sh` CLI flags (`--dry-run`, `--deobfuscate`, `--no-progress`, multiple targets) **after** `tree-decompiler`, and any env vars (`-e JOBS=2`, `-e DOTNET_MODE=both`, `-e DEOBFUSCATOR_TOOL=asmresolver`, `-e DECOMPILE_BUNDLES=0`) **before** `tree-decompiler`.
+- **Flags & env vars:** Pass any `decompile_many.sh` CLI flags (`--dry-run`, `--deobfuscate`, `--max-ghidra-mb 0`, `--no-progress`, multiple targets) **after** `tree-decompiler`, and any env vars (`-e JOBS=2`, `-e MAX_GHIDRA_MB=100`, `-e GHIDRA_TIMEOUT=1800`, `-e DOTNET_MODE=both`, `-e DEOBFUSCATOR_TOOL=asmresolver`, `-e DECOMPILE_BUNDLES=0`) **before** `tree-decompiler`.
 
 ---
 
@@ -372,6 +372,11 @@ flowchart TD
 | `JOBS` | `5` | Number of parallel Ghidra headless processes |
 | `GHIDRA_HEADLESS_MAXMEM` | `7G` | Max JVM heap per Ghidra job (`6G` when invoking `ghidra_one.sh` directly) |
 | `GHIDRA_CPUS` | `4` | `-max-cpu` passed to each `analyzeHeadless` invocation |
+| `GHIDRA_TIMEOUT` | `3600` | Hard per-binary wall-clock timeout in seconds (`timeout --kill-after=30`; set `0` to disable) |
+| `GHIDRA_ANALYSIS_TIMEOUT` | `1800` | `-analysisTimeoutPerFile` cap in seconds for Ghidra auto-analysis |
+| `GHIDRA_DECOMPILE_TIMEOUT` | `1800` | Graceful total decompile budget in seconds inside `DecompileAll.java` (flushes partial `.c` cleanly; `0` disables) |
+| `MAX_GHIDRA_MB` | `50` | Skip native binaries larger than N MB for Ghidra (override via `--max-ghidra-mb N`; set `0` for unlimited) |
+| `SKIP_RESOURCE_DLLS` | `1` | Skip zero-code `.NET` localization satellite assemblies (`*.resources.dll`) into `excluded.tsv` (set `0` to include) |
 | `GHIDRA_INSTALL_DIR` | auto-detected | Path to Ghidra installation root |
 | `GHIDRA_OPINION_DIR` | unset | Extra directory searched recursively for `*.opinion` files |
 | `GHIDRA_QUEUE_OUT` | unset | Append Ghidra jobs to this TSV queue file instead of running them immediately |
@@ -388,7 +393,7 @@ flowchart TD
 | `NO_PROGRESS` | `0` | Set `1` (or pass `--no-progress`) to disable interactive ANSI progress bars |
 | `UNLUAC_JAR` | unset | Path to `unluac.jar` for Lua bytecode when `unluac` is not on `PATH` |
 
-`exclude.txt` contains shell globs matched against `<folder-name>/<relpath>` (default rules skip `Downloads/*` and `*/ndp4*-kb*.exe`).
+`exclude.txt` contains shell globs matched against `<folder-name>/<relpath>` (default rules skip `Downloads/*`, `*/ndp4*-kb*.exe`, and giant open-source runtimes like `*/libcef.*`, `*/Qt*WebEngineCore.*`, and `*/icudt*`, with optional commented Wine/Windows presets).
 
 ---
 

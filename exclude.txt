@@ -1,3 +1,16 @@
 # Binaries never decompiled: shell globs matched against <folder>/<path inside it>.
 Downloads/*
 */ndp4*-kb*.exe
+
+# Giant open-source embedded browser / ICU data runtimes (rarely useful to decompile)
+*/libcef.dll
+*/libcef.so
+*/Qt5WebEngineCore.*
+*/Qt6WebEngineCore.*
+*/icudt*.dll
+*/icudt*.so*
+
+# Optional presets (uncomment if scanning a Wine bottle or full .NET Framework tree):
+# */drive_c/windows/*
+*/Microsoft.*.dll
+*/System.*.dll

@@ -177,6 +177,7 @@ def detect_tools():
 
     has_7z = bool(shutil.which('7z') or shutil.which('7zz'))
     has_inno = bool(shutil.which('innoextract'))
+    has_unsquashfs = bool(shutil.which('unsquashfs'))
     has_upx = bool(shutil.which('upx'))
     deob_list = [
         t for t in ('de4dotEx', 'NETReactorSlayer.CLI', 'de4dot-cex', 'de4dot', 'asmresolver-clean')
@@ -190,6 +191,8 @@ def detect_tools():
         bundle_parts.append('7z')
     if has_inno:
         bundle_parts.append('innoextract')
+    if has_unsquashfs:
+        bundle_parts.append('unsquashfs')
 
     return {
         'dotnet': (dotnet_ok, dotnet_label),
@@ -202,6 +205,7 @@ def detect_tools():
         'bundles': (True, '+'.join(bundle_parts)),
         '_7z': (has_7z, '7z' if has_7z else 'missing (7z)'),
         '_inno': (has_inno, 'innoextract' if has_inno else 'missing (innoextract)'),
+        '_unsquashfs': (has_unsquashfs, 'unsquashfs' if has_unsquashfs else 'missing (unsquashfs)'),
         '_upx': (has_upx, 'upx' if has_upx else 'missing (upx)'),
         '_deob': (has_deob, ','.join(deob_list) if has_deob else 'missing (de4dotEx/NETReactorSlayer/asmresolver-clean)'),
         '_nrs': (bool(shutil.which('NETReactorSlayer.CLI')), 'NETReactorSlayer.CLI' if shutil.which('NETReactorSlayer.CLI') else 'missing'),
@@ -304,11 +308,20 @@ def scan_target(src, skip_dir, ui):
 
 # --- Pre-Analysis Planning & Formatting ---
 
+def _format_mb(val):
+    return str(int(val)) if float(val) == int(val) else f'{val:g}'
+
+
+def _ghidra_cap_reason(max_ghidra_mb):
+    return f'exceeds MAX_GHIDRA_MB={_format_mb(max_ghidra_mb)} (set --max-ghidra-mb 0 or MAX_GHIDRA_MB=0 to include)'
+
+
 def build_plan(targets, supported_set, tools, jobs, maxmem, cpus, ghidra_dir, ghidra_ver, extensions, ui,
-               deobfuscate=False, unpack_upx=True, pre_scanned=None):
+               deobfuscate=False, unpack_upx=True, max_ghidra_mb=50.0, skip_resource_dlls=True, pre_scanned=None):
     exclude_globs = load_exclude_globs()
     decompile_bundles = os.environ.get('DECOMPILE_BUNDLES', '1') != '0'
     shared_index_path = os.environ.get('HASH_INDEX', '').strip()
+    max_ghidra_bytes = int(max_ghidra_mb * 1024 * 1024) if max_ghidra_mb and max_ghidra_mb > 0 else 0
     pending_shared = {}
 
     target_plans = []
@@ -356,6 +369,11 @@ def build_plan(targets, supported_set, tools, jobs, maxmem, cpus, ghidra_dir, gh
                 st[3] += 1
                 continue
 
+            if skip_resource_dlls and kind == 'managed' and rel.lower().endswith('.resources.dll'):
+                excluded.append((rel, kind))
+                st[3] += 1
+                continue
+
             full_path = os.path.join(src, rel)
             h = sha256_file(full_path)
             prev = existing_index.get(h) or pending.get(h)
@@ -367,6 +385,12 @@ def build_plan(targets, supported_set, tools, jobs, maxmem, cpus, ghidra_dir, gh
 
             if kind in ('native', 'elf', 'macho', 'coff'):
                 gfmt = 'pe' if kind == 'native' else kind
+                if max_ghidra_bytes > 0 and size > max_ghidra_bytes:
+                    reason = _ghidra_cap_reason(max_ghidra_mb)
+                    unsupported.append((rel, kind, mach, reason))
+                    reason_counts[reason] += 1
+                    st[4] += 1
+                    continue
                 is_upx = unpack_upx and kind in ('native', 'elf', 'macho') and unpackers.is_upx_packed(full_path)
                 if is_upx:
                     upx_packed.append(rel)
@@ -396,6 +420,12 @@ def build_plan(targets, supported_set, tools, jobs, maxmem, cpus, ghidra_dir, gh
                         unsupported.append((rel, kind, mach, reason))
                         reason_counts[reason] += 1
                         st[4] += 1
+                    elif fmt.startswith('APPIMAGE') and not tools['_unsquashfs'][0]:
+                        needed_kinds.add('appimage')
+                        reason = f'missing tool for bundle ({fmt}): unsquashfs'
+                        unsupported.append((rel, kind, mach, reason))
+                        reason_counts[reason] += 1
+                        st[4] += 1
                     else:
                         t_fast.append({
                             'size': size, 'src': src, 'out': out, 'rel': rel, 'kind': kind,
@@ -418,12 +448,14 @@ def build_plan(targets, supported_set, tools, jobs, maxmem, cpus, ghidra_dir, gh
                     if obf == '.NET Reactor' and not tools['_nrs'][0]:
                         needed_kinds.add('netreactor')
                 dotnet_ok, _ = tools['dotnet']
+                mixed_too_big = kind == 'mixed' and max_ghidra_bytes > 0 and size > max_ghidra_bytes
+                mixed_ghidra_ok = kind == 'mixed' and ghidra_ok('pe', mach) and not mixed_too_big
                 ran_any = False
                 if dotnet_ok:
                     t_fast.append({
                         'size': size, 'src': src, 'out': out, 'rel': rel, 'kind': kind,
                         'mach': mach, 'fmt': fmt, 'hash': h, 'index': idx_path, 'sub': sub,
-                        'ghidra_supported': ghidra_ok('pe', mach) if kind == 'mixed' else False,
+                        'ghidra_supported': mixed_ghidra_ok,
                         'obfuscator_hint': obf or '',
                     })
                     ran_any = True
@@ -432,13 +464,17 @@ def build_plan(targets, supported_set, tools, jobs, maxmem, cpus, ghidra_dir, gh
                     reason = 'missing .NET decompiler tool (ilspycmd/ikdasm/monodis)'
                     unsupported.append((rel, kind, mach, reason))
                     reason_counts[reason] += 1
-                    if kind == 'mixed' and ghidra_ok('pe', mach):
+                    if mixed_ghidra_ok:
                         # Native part still goes to Ghidra, unindexed because IL/C# step couldn't run
                         t_ghidra.append({'size': size, 'src': src, 'out': out, 'rel': rel, 'kind': kind, 'hash': '-', 'index': idx_path, 'sub': sub})
                         ran_any = True
 
                 if kind == 'mixed' and not ghidra_ok('pe', mach):
                     reason = f'no Ghidra processor for PE machine {mach}'
+                    unsupported.append((rel, kind, mach, reason))
+                    reason_counts[reason] += 1
+                elif mixed_too_big and ghidra_ok('pe', mach):
+                    reason = _ghidra_cap_reason(max_ghidra_mb)
                     unsupported.append((rel, kind, mach, reason))
                     reason_counts[reason] += 1
 
@@ -513,6 +549,9 @@ def build_plan(targets, supported_set, tools, jobs, maxmem, cpus, ghidra_dir, gh
         'jobs': jobs,
         'maxmem': maxmem,
         'cpus': cpus,
+        'max_ghidra_mb': max_ghidra_mb,
+        'max_ghidra_bytes': max_ghidra_bytes,
+        'skip_resource_dlls': skip_resource_dlls,
         'supported_set': supported_set,
         'scanned_cache': scanned_cache,
     }
@@ -539,6 +578,11 @@ def format_pre_analysis(plan, dry_run=False, auto_install_plan=None, tools_dir=N
     per_b = parse_mem_bytes(maxmem)
     budget_str = f' (up to {progress.format_bytes(jobs * per_b)} RAM)' if per_b else ''
     lines.append(f'Workers: JOBS={jobs} × {maxmem} heap{budget_str}, {cpus} CPUs/job')
+    cap_lbl = 'unlimited' if plan.get('max_ghidra_bytes', 0) <= 0 else f"{_format_mb(plan.get('max_ghidra_mb', 50))} MB"
+    gh_to = os.environ.get('GHIDRA_TIMEOUT', '3600')
+    gh_to_lbl = 'unlimited' if gh_to == '0' else f'{gh_to}s'
+    skip_res_lbl = 'on' if plan.get('skip_resource_dlls', True) else 'off'
+    lines.append(f'Limits:  MAX_GHIDRA_MB={cap_lbl}, GHIDRA_TIMEOUT={gh_to_lbl}, SKIP_RESOURCE_DLLS={skip_res_lbl}')
 
     ram_warn = check_ram_warning(jobs, maxmem)
     if ram_warn:
@@ -669,6 +713,9 @@ def run_fast_phase(plan, ui):
     fast_fail = 0
     runtime_unsup = collections.Counter()
     supported_set = plan['supported_set']
+    max_ghidra_bytes = plan.get('max_ghidra_bytes', 0)
+    max_ghidra_mb = plan.get('max_ghidra_mb', 50.0)
+    skip_resource_dlls = plan.get('skip_resource_dlls', True)
 
     if not fast_jobs:
         return extra_ghidra_jobs, containers, fast_ok, fast_fail, runtime_unsup
@@ -746,8 +793,14 @@ def run_fast_phase(plan, ui):
             all_ok = True
             queued_mrels = []
             for mrel, mkind, mmach, _mfmt in members:
-                if ghidra_ok(mkind, mmach):
-                    msize = os.path.getsize(os.path.join(exdir, mrel))
+                msize = os.path.getsize(os.path.join(exdir, mrel))
+                if max_ghidra_bytes > 0 and msize > max_ghidra_bytes:
+                    reason = _ghidra_cap_reason(max_ghidra_mb)
+                    with open(os.path.join(out, 'unsupported.tsv'), 'a', encoding='utf-8') as fh:
+                        fh.write(f'{rel}:{mrel}\t{mkind}\t{mmach}\t{reason}\n')
+                    runtime_unsup[reason] += 1
+                    all_ok = False
+                elif ghidra_ok(mkind, mmach):
                     full_mrel = f'{rel}/{mrel}'
                     extra_ghidra_jobs.append({
                         'size': msize, 'src': os.path.join(out, 'extracted'), 'out': out,
@@ -797,9 +850,22 @@ def run_fast_phase(plan, ui):
                 continue
 
             if status != 'ok' or cnt == 0:
-                # False-positive signature or non-standard bundle: fall back to Ghidra on the binary itself
                 if os.path.exists(exdir):
                     shutil.rmtree(exdir)
+                if fmt.startswith('APPIMAGE'):
+                    reason = f'could not statically unpack AppImage ({fmt})'
+                    with open(os.path.join(out, 'unsupported.tsv'), 'a', encoding='utf-8') as fh:
+                        fh.write(f'{rel}\t{kind}\t{mach}\t{reason}\n')
+                    runtime_unsup[reason] += 1
+                    ui.log_line(f'  • {rel} ({progress.format_bytes(size)}) — {reason}')
+                    continue
+                if max_ghidra_bytes > 0 and size > max_ghidra_bytes:
+                    reason = _ghidra_cap_reason(max_ghidra_mb)
+                    with open(os.path.join(out, 'unsupported.tsv'), 'a', encoding='utf-8') as fh:
+                        fh.write(f'{rel}\t{kind}\t{mach}\t{reason}\n')
+                    runtime_unsup[reason] += 1
+                    continue
+                # False-positive signature or non-standard bundle: fall back to Ghidra on the binary itself
                 gfmt = 'elf' if fmt.endswith('-ELF') else 'pe'
                 if ghidra_ok(gfmt, mach):
                     extra_ghidra_jobs.append({
@@ -823,7 +889,13 @@ def run_fast_phase(plan, ui):
                 full_mrel = f'{rel}/{mrel}'
                 if mkind in ('native', 'elf', 'macho', 'coff'):
                     mgfmt = 'pe' if mkind == 'native' else mkind
-                    if ghidra_ok(mgfmt, mmach):
+                    if max_ghidra_bytes > 0 and msize > max_ghidra_bytes:
+                        reason = _ghidra_cap_reason(max_ghidra_mb)
+                        with open(os.path.join(out, 'unsupported.tsv'), 'a', encoding='utf-8') as fh:
+                            fh.write(f'{rel}:{mrel}\t{mkind}\t{mmach}\t{reason}\n')
+                        runtime_unsup[reason] += 1
+                        all_ok = False
+                    elif ghidra_ok(mgfmt, mmach):
                         extra_ghidra_jobs.append({
                             'size': msize, 'src': exroot, 'out': out, 'rel': full_mrel,
                             'kind': mkind, 'hash': '-', 'index': idx_path, 'sub': sub,
@@ -836,6 +908,8 @@ def run_fast_phase(plan, ui):
                         runtime_unsup[reason] += 1
                         all_ok = False
                 elif mkind in ('managed', 'mixed'):
+                    if skip_resource_dlls and mkind == 'managed' and mrel.lower().endswith('.resources.dll'):
+                        continue
                     inner_hint = unpackers.detect_dotnet_obfuscator(os.path.join(exroot, full_mrel)) or ''
                     dcmd = [os.path.join(SCRIPT_DIR, 'backends', 'dotnet.sh'), exroot, out, full_mrel]
                     if inner_hint:
@@ -852,7 +926,13 @@ def run_fast_phase(plan, ui):
                     else:
                         all_ok = False
                     if mkind == 'mixed':
-                        if ghidra_ok('pe', mmach):
+                        if max_ghidra_bytes > 0 and msize > max_ghidra_bytes:
+                            reason = _ghidra_cap_reason(max_ghidra_mb)
+                            with open(os.path.join(out, 'unsupported.tsv'), 'a', encoding='utf-8') as fh:
+                                fh.write(f'{rel}:{mrel}\t{mkind}\t{mmach}\t{reason}\n')
+                            runtime_unsup[reason] += 1
+                            all_ok = False
+                        elif ghidra_ok('pe', mmach):
                             extra_ghidra_jobs.append({
                                 'size': msize, 'src': exroot, 'out': out, 'rel': full_mrel,
                                 'kind': mkind, 'hash': '-', 'index': idx_path, 'sub': sub,
@@ -1092,9 +1172,10 @@ def run_ghidra_pool(ghidra_jobs, jobs, maxmem, ui):
             )
         else:
             pname = re.sub(r'[/ .]', '_', job['rel'])
+            err_lbl = 'timeout (exit=124)' if rc == 124 else f'exit={rc}'
             ui.log_line(
                 f"  {prefix}✗ {job['rel']} ({progress.format_bytes(job['size'])}) — "
-                f"exit={rc} in {progress.format_duration(dur)} (ghidra_logs/{pname}.log)"
+                f"{err_lbl} in {progress.format_duration(dur)} (ghidra_logs/{pname}.log)"
             )
 
     ticker_stop = threading.Event()
@@ -1259,6 +1340,8 @@ def main(argv=None):
                     help='Download/install missing optional backends into user-space tools dir (default: off)')
     ap.add_argument('--deobfuscate', action='store_true',
                     help='Run opt-in .NET deobfuscator pre-pass (de4dot/custom) before decompiling (default: off)')
+    ap.add_argument('--max-ghidra-mb', type=float, default=None,
+                    help='Skip native binaries larger than N MB for Ghidra (default: 50 or MAX_GHIDRA_MB env; 0 = unlimited)')
     ap.add_argument('--run-queue', metavar='QUEUE_FILE', help='Run a previously saved GHIDRA_QUEUE_OUT file')
     args = ap.parse_args(argv)
 
@@ -1272,6 +1355,8 @@ def main(argv=None):
     auto_install = args.auto_install_tools or os.environ.get('AUTO_INSTALL_TOOLS', '0') == '1'
     deobfuscate = args.deobfuscate or os.environ.get('DEOBFUSCATE', '0') == '1'
     unpack_upx = os.environ.get('UNPACK_UPX', '1') != '0'
+    max_ghidra_mb = args.max_ghidra_mb if args.max_ghidra_mb is not None else float(os.environ.get('MAX_GHIDRA_MB', '50'))
+    skip_resource_dlls = os.environ.get('SKIP_RESOURCE_DLLS', '1') != '0'
     if deobfuscate:
         os.environ['DEOBFUSCATE'] = '1'
 
@@ -1312,6 +1397,7 @@ def main(argv=None):
     plan = build_plan(
         args.targets, supported_set, tools, jobs, maxmem, cpus, ghidra_dir, ghidra_ver, extensions, ui,
         deobfuscate=deobfuscate, unpack_upx=unpack_upx,
+        max_ghidra_mb=max_ghidra_mb, skip_resource_dlls=skip_resource_dlls,
     )
 
     install_plan = tool_installer.plan_missing_tools(plan['needed_kinds'], tools) if auto_install else []
@@ -1339,7 +1425,9 @@ def main(argv=None):
             tools = detect_tools()
             plan = build_plan(
                 args.targets, supported_set, tools, jobs, maxmem, cpus, ghidra_dir, ghidra_ver, extensions, ui,
-                deobfuscate=deobfuscate, unpack_upx=unpack_upx, pre_scanned=plan['scanned_cache'],
+                deobfuscate=deobfuscate, unpack_upx=unpack_upx,
+                max_ghidra_mb=max_ghidra_mb, skip_resource_dlls=skip_resource_dlls,
+                pre_scanned=plan['scanned_cache'],
             )
 
     print(format_pre_analysis(plan, dry_run=False))

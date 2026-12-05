@@ -47,6 +47,7 @@ RUN apt-get update && \
       p7zip-full \
       python3 \
       python3-venv \
+      squashfs-tools \
       unzip \
       xz-utils && \
     rm -rf /var/lib/apt/lists/*

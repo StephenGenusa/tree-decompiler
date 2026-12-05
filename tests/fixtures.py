@@ -5,13 +5,21 @@ import zipfile
 import zlib
 
 
-def make_elf(bits=64, endian='<', etype=2, machine=0x3E, extra=b''):
+def make_elf(bits=64, endian='<', etype=2, machine=0x3E, extra=b'', ident_pad=b''):
     ei_class = 2 if bits == 64 else 1
     ei_data = 1 if endian == '<' else 2
-    ident = b'\x7fELF' + bytes([ei_class, ei_data, 1, 0]) + b'\x00' * 8
+    pad = ident_pad[:8].ljust(8, b'\x00')
+    ident = b'\x7fELF' + bytes([ei_class, ei_data, 1, 0]) + pad
     hdr = ident + struct.pack(endian + 'HHI', etype, machine, 1)
     hdr = hdr.ljust(64 if bits == 64 else 52, b'\x00')
     return hdr + extra
+
+
+def make_appimage(machine=0x3E, appimage_type=2, sqfs_offset=8192):
+    magic = b'AI\x02' if appimage_type == 2 else b'AI\x01'
+    stub = make_elf(bits=64, machine=machine, ident_pad=magic)
+    stub = stub.ljust(sqfs_offset, b'\x00')
+    return stub + b'hsqs' + b'\x00' * 128
 
 
 def make_pe(machine=0x8664, pe64=True, clr_flags=None, ready_to_run=False, overlay=b''):

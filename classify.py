@@ -17,7 +17,7 @@ Output TSV: kind machine format size relpath
     pyc       Python bytecode (.pyc)
     lua       Lua bytecode (.luac)
     asar      Electron ASAR archive (.asar)
-    bundle    Packaged native wrapper/installer (PyInstaller, .NET Single-File, NSIS, Inno, Node SEA)
+    bundle    Packaged native wrapper/installer (PyInstaller, .NET Single-File, NSIS, Inno, Node SEA, AppImage)
 
 Symlinks are skipped: in an extracted Linux rootfs they often point at absolute paths, which would
 resolve to the HOST's files.
@@ -126,6 +126,8 @@ def _classify_elf(h, fh, file_size):
     bits = {1: 'ELF32', 2: 'ELF64'}.get(h[4], 'ELF?')
     endian = '<' if h[5] == 1 else '>'
     etype, mach = struct.unpack_from(endian + 'HH', h, 16)
+    if h[8:11] in (b'AI\x01', b'AI\x02'):
+        return ('bundle', hex(mach), 'APPIMAGE-ELF')
     bundle = _scan_bundle_signature(fh, file_size, 'ELF')
     if bundle:
         return ('bundle', hex(mach), bundle)

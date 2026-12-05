@@ -220,6 +220,9 @@ def plan_missing_tools(needed_kinds, tools_state):
         elif kind == 'inno':
             if not tools_state.get('_inno', (False, ''))[0]:
                 add('innoextract', kind, 'manual', 'system package required for Inno Setup extraction', _pkg_hint('innoextract', 'innoextract'))
+        elif kind == 'appimage':
+            if not tools_state.get('_unsquashfs', (False, ''))[0]:
+                add('unsquashfs', kind, 'manual', 'system package required for static AppImage SquashFS extraction', _pkg_hint('squashfs-tools', 'squashfs'))
         elif kind == 'deobfuscate':
             if not (os.environ.get('DOTNET_DEOBFUSCATOR') or shutil.which('de4dotEx') or shutil.which('de4dot-cex') or shutil.which('de4dot') or shutil.which('asmresolver-clean')):
                 v = PINNED_RELEASES['de4dotEx']['version']

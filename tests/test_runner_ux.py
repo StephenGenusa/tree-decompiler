@@ -316,3 +316,94 @@ chmod +x "$tpath/ilspycmd"
     assert b'UNPACKED_BY_UPX' in (target / 'decompiled' / 'unpacked' / 'packed.dll').read_bytes()
     assert (target / 'packed.dll').read_bytes() == orig_packed
     assert (target / 'decompiled' / 'ghidra' / 'packed.dll.c').is_file()
+
+
+def test_max_ghidra_mb_skip_resource_dlls_and_hard_timeout(tmp_path):
+    ghidra = tmp_path / 'fake_ghidra'
+    make_fake_ghidra(ghidra)
+    bin_dir = tmp_path / 'bin'
+    bin_dir.mkdir()
+    fake_home = tmp_path / 'fake_home'
+    fake_home.mkdir()
+    make_tool(bin_dir, 'ilspycmd', '''
+outdir=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -o) outdir="$2"; shift 2 ;;
+    *) shift ;;
+  esac
+done
+mkdir -p "$outdir"
+echo "class Ok {}" > "$outdir/Ok.cs"
+''')
+
+    target = tmp_path / 'BigApp'
+    (target / 'zh-Hant').mkdir(parents=True)
+    # 2 MB native binary + tiny native binary + satellite .resources.dll + real managed .dll
+    (target / 'huge.dll').write_bytes(make_pe(machine=0x8664, pe64=True, overlay=b'\x00' * (2 * 1024 * 1024)))
+    (target / 'small.dll').write_bytes(make_pe(machine=0x8664, pe64=True))
+    (target / 'zh-Hant' / 'App.resources.dll').write_bytes(make_pe(machine=0x014C, pe64=False, clr_flags=1))
+    (target / 'App.dll').write_bytes(make_pe(machine=0x014C, pe64=False, clr_flags=1, overlay=b'REAL'))
+
+    env = {
+        'PATH': f'{bin_dir}:/usr/bin:/bin',
+        'HOME': str(fake_home),
+        'GHIDRA_INSTALL_DIR': str(ghidra),
+        'MAX_GHIDRA_MB': '1',
+        'JOBS': '2',
+        'LC_ALL': 'C',
+    }
+    res = subprocess.run(
+        [os.path.join(REPO, 'decompile_many.sh'), str(target)],
+        env=env, capture_output=True, text=True,
+    )
+    assert res.returncode == 0, res.stderr
+
+    dec = target / 'decompiled'
+    # huge.dll (> 1 MB cap) skipped in unsupported.tsv; small.dll decompiled
+    assert not (dec / 'ghidra' / 'huge.dll.c').exists()
+    assert (dec / 'ghidra' / 'small.dll.c').is_file()
+    assert 'huge.dll\t' in (dec / 'unsupported.tsv').read_text()
+    assert 'MAX_GHIDRA_MB' in (dec / 'unsupported.tsv').read_text()
+
+    # Satellite .resources.dll skipped by default in excluded.tsv; real App.dll decompiled
+    assert 'zh-Hant/App.resources.dll\t' in (dec / 'excluded.tsv').read_text()
+    assert not (dec / 'csharp' / 'zh-Hant' / 'App.resources').exists()
+    assert (dec / 'csharp' / 'App' / 'Ok.cs').is_file()
+
+    # Overriding --max-ghidra-mb 0 + SKIP_RESOURCE_DLLS=0 processes both on re-run!
+    res2 = subprocess.run(
+        [os.path.join(REPO, 'decompile_many.sh'), '--max-ghidra-mb', '0', str(target)],
+        env=dict(env, SKIP_RESOURCE_DLLS='0'), capture_output=True, text=True,
+    )
+    assert res2.returncode == 0, res2.stderr
+    assert (dec / 'ghidra' / 'huge.dll.c').is_file()
+    assert (dec / 'csharp' / 'zh-Hant' / 'App.resources' / 'Ok.cs').is_file()
+
+
+def test_ghidra_one_enforces_hard_timeout(tmp_path):
+    ghidra = tmp_path / 'hung_ghidra'
+    support = ghidra / 'support'
+    support.mkdir(parents=True)
+    ah = support / 'analyzeHeadless'
+    ah.write_text('#!/bin/bash\nsleep 30\n')
+    ah.chmod(ah.stat().st_mode | stat.S_IEXEC)
+
+    src = tmp_path / 'src'
+    src.mkdir()
+    (src / 'hang.elf').write_bytes(make_elf(bits=64, machine=0x3E))
+    out = tmp_path / 'out'
+
+    env = {
+        'PATH': '/usr/bin:/bin',
+        'HOME': str(tmp_path),
+        'GHIDRA_INSTALL_DIR': str(ghidra),
+        'GHIDRA_TIMEOUT': '1',
+        'LC_ALL': 'C',
+    }
+    res = subprocess.run(
+        [os.path.join(REPO, 'ghidra_one.sh'), str(src), str(out), 'hang.elf'],
+        env=env, capture_output=True, text=True, timeout=15,
+    )
+    assert res.returncode == 0  # ghidra_one.sh reports exit=124 in TSV line
+    assert 'exit=124' in res.stdout
