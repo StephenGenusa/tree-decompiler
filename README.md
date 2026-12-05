@@ -196,7 +196,7 @@ Install only the backends you need. Missing tools never break a run—files need
 
 ## Docker (Offline `--network=none` Sandbox)
 
-A multi-stage [Dockerfile](Dockerfile) pre-installs JDK 25 (for Ghidra 12.2 + `jadx`/`unluac`), the `.NET 10` runtime (`ilspycmd`, `asmresolver-clean`), `7z`, `innoextract`, `monodis`, and all SHA-256-verified user-space backends (`jadx`, `wabt`, `upx`, `unluac`, `de4dotEx`, `NETReactorSlayer.CLI`, `decompyle3`/`uncompyle6`) at **build time** so runtime runs completely offline:
+A multi-stage [Dockerfile](Dockerfile) pre-installs JDK 25 (for Ghidra 12.2 + `jadx`/`unluac`), the `.NET 10` runtime (`ilspycmd`, `asmresolver-clean`), `7z`, `innoextract`, `monodis`, and all SHA-256-verified user-space backends (`jadx`, `wabt`, `upx`, `unluac`, `de4dotEx`, `NETReactorSlayer.CLI`, `pycdc`, `uncompyle6`/`decompyle3`) at **build time** (keeping C++/.NET build tools out of the final runtime image) so runtime runs completely offline:
 
 ```bash
 # 1. Build once (requires network during build only)

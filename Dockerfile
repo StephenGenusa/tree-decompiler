@@ -10,6 +10,15 @@
 
 FROM eclipse-temurin:25-jre-noble AS jdk25
 
+FROM ubuntu:24.04 AS pycdc-builder
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends ca-certificates cmake g++ ninja-build python3 && \
+    rm -rf /var/lib/apt/lists/*
+WORKDIR /src
+COPY tool_installer.py /src/tool_installer.py
+RUN python3 -c "import tool_installer; ok, msg = tool_installer.install_pycdc('/out'); print(ok, msg); assert ok, msg"
+
 FROM mcr.microsoft.com/dotnet/sdk:10.0-noble AS dotnet-builder
 WORKDIR /src
 COPY tools/asmresolver-clean/ tools/asmresolver-clean/
@@ -42,12 +51,15 @@ RUN apt-get update && \
       xz-utils && \
     rm -rf /var/lib/apt/lists/*
 
-# Copy built .NET tools (ilspycmd + asmresolver-clean)
+# Copy built .NET tools (ilspycmd + asmresolver-clean) and pycdc (Decompyle++)
 COPY --from=dotnet-builder /out/bin/ /opt/tree-decompiler-tools/bin/
 COPY --from=dotnet-builder /out/opt/asmresolver-clean/ /opt/tree-decompiler-tools/opt/asmresolver-clean/
+COPY --from=pycdc-builder /out/opt/pycdc/ /opt/tree-decompiler-tools/opt/pycdc/
 RUN printf '#!/bin/bash\nexec dotnet /opt/tree-decompiler-tools/opt/asmresolver-clean/asmresolver-clean.dll "$@"\n' \
       > /opt/tree-decompiler-tools/bin/asmresolver-clean && \
-    chmod +x /opt/tree-decompiler-tools/bin/asmresolver-clean
+    chmod +x /opt/tree-decompiler-tools/bin/asmresolver-clean && \
+    ln -sf /opt/tree-decompiler-tools/opt/pycdc/pycdc /opt/tree-decompiler-tools/bin/pycdc && \
+    ln -sf /opt/tree-decompiler-tools/opt/pycdc/pycdas /opt/tree-decompiler-tools/bin/pycdas
 
 # Copy tree-decompiler source
 WORKDIR /opt/tree-decompiler
@@ -61,7 +73,7 @@ RUN python3 -c "import tool_installer; \
     optional = ('wabt', 'upx', 'de4dotEx', 'netreactorslayer'); \
     [print(t, tool_installer.install_tool(t, tdir)) for t in required + optional]; \
     import os; \
-    [exit(f'missing required tool {t}') for t in ('jadx', 'unluac') if not os.path.exists(os.path.join(tdir, 'bin', t))]" && \
+    [exit(f'missing required tool {t}') for t in ('jadx', 'unluac', 'pycdc') if not os.path.exists(os.path.join(tdir, 'bin', t))]" && \
     chmod -R a+rX /opt/tree-decompiler /opt/tree-decompiler-tools && \
     useradd --create-home --shell /bin/bash decompiler
 
