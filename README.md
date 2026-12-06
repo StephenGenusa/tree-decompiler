@@ -372,9 +372,9 @@ flowchart TD
 | `JOBS` | `5` | Number of parallel Ghidra headless processes |
 | `GHIDRA_HEADLESS_MAXMEM` | `7G` | Max JVM heap per Ghidra job (`6G` when invoking `ghidra_one.sh` directly) |
 | `GHIDRA_CPUS` | `4` | `-max-cpu` passed to each `analyzeHeadless` invocation |
-| `GHIDRA_TIMEOUT` | `3600` | Hard per-binary wall-clock timeout in seconds (`timeout --kill-after=30`; set `0` to disable) |
-| `GHIDRA_ANALYSIS_TIMEOUT` | `1800` | `-analysisTimeoutPerFile` cap in seconds for Ghidra auto-analysis |
-| `GHIDRA_DECOMPILE_TIMEOUT` | `1800` | Graceful total decompile budget in seconds inside `DecompileAll.java` (flushes partial `.c` cleanly; `0` disables) |
+| `GHIDRA_TIMEOUT` | `5400` | Hard per-binary wall-clock timeout in seconds (90m; `timeout --kill-after=30`; set `0` to disable) |
+| `GHIDRA_ANALYSIS_TIMEOUT` | `1500` | `-analysisTimeoutPerFile` cap in seconds (25m) for Ghidra auto-analysis |
+| `GHIDRA_DECOMPILE_TIMEOUT` | `3300` | Graceful total decompile budget in seconds (55m) inside `DecompileAll.java` (flushes partial `.c` cleanly with 10m headroom before `GHIDRA_TIMEOUT`; `0` disables) |
 | `MAX_GHIDRA_MB` | `50` | Skip native binaries larger than N MB for Ghidra (override via `--max-ghidra-mb N`; set `0` for unlimited) |
 | `SKIP_RESOURCE_DLLS` | `1` | Skip zero-code `.NET` localization satellite assemblies (`*.resources.dll`) into `excluded.tsv` (set `0` to include) |
 | `USE_EXCLUDES` | `1` | Apply built-in `exclude.txt` runtime/system filters (set `0` or pass `--no-excludes` to include everything) |
@@ -395,7 +395,7 @@ flowchart TD
 | `NO_PROGRESS` | `0` | Set `1` (or pass `--no-progress`) to disable interactive ANSI progress bars |
 | `UNLUAC_JAR` | unset | Path to `unluac.jar` for Lua bytecode when `unluac` is not on `PATH` |
 
-`exclude.txt` contains case-insensitive shell globs matched against `<folder-name>/<relpath>` (including files unpacked from bundles). Default rules skip `.NET` BCL/WPF/WinForms (`*/System.*.dll`, `*/Microsoft.*.dll`, `*/mscorlib.dll`, etc.), `.NET` CoreCLR & MSVC/UCRT runtimes (`*/coreclr.dll`, `*/vcruntime140*.dll`, `*/api-ms-win-*.dll`, etc.), bundled Python/Tcl/Tk and common C/C++ OS libs (`*/libpython*.so*`, `*/libstdc++*.so*`, `*/libLLVM*.so*`, etc.), and giant embedded browser/ICU runtimes (`*/libcef.*`, `*/Qt*WebEngineCore.*`, `*/libicu*`), with optional commented presets for `*/drive_c/windows/*` and OpenSSL. Pass `--no-excludes` to disable defaults or `--exclude-file <path>` to add custom patterns without editing `exclude.txt`.
+`exclude.txt` contains case-insensitive shell globs matched against `<folder-name>/<relpath>` (including files unpacked from bundles). Default rules skip `.NET` BCL/WPF/WinForms (`*/System.*.dll`, `*/Microsoft.*.dll`, `*/mscorlib.dll`, etc.), `.NET` CoreCLR & MSVC/UCRT runtimes (`*/coreclr.dll`, `*/vcruntime140*.dll`, `*/api-ms-win-*.dll`, etc.), bundled Python/Tcl/Tk and common C/C++ OS libs (`*/libpython*.so*`, `*/libstdc++*.so*`, `*/libLLVM*.so*`, etc.), and giant embedded browser/JS/media/ICU runtimes (`*/libcef.*`, `*/v8.dll`, `*/avcodec*`, `*/Qt*WebEngineCore.*`, `*/libicu*`), plus Wine OS system directories (`*/drive_c/windows/system32/*`, `*/lib/wine/*`, etc., while keeping `drive_c/users/*` and `Program Files/*` intact), with optional commented presets for `*/drive_c/windows/*` and OpenSSL. Pass `--no-excludes` to disable defaults or `--exclude-file <path>` to add custom patterns without editing `exclude.txt`.
 
 ---
 

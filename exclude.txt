@@ -65,11 +65,34 @@ Downloads/*
 */libsqlite3*.so*
 */libLLVM*.so*
 
-# Giant open-source embedded browser / ICU data runtimes (rarely useful to decompile)
+# Giant open-source browser, JS, GPU/ANGLE, media, and ICU runtimes (rarely useful to decompile)
 */libcef.dll
 */libcef.so
 */Qt5WebEngineCore.*
 */Qt6WebEngineCore.*
+*/v8.dll
+*/v8_*.dll
+*/libv8*.so*
+*/node.dll
+*/libnode*.so*
+*/mozjs*.dll
+*/libmozjs*.so*
+*/WebKit*.dll
+*/libwebkit*.so*
+*/libEGL*.dll
+*/libGLESv2*.dll
+*/vk_swiftshader*.dll
+*/d3dcompiler_*.dll
+*/avcodec*.dll
+*/avformat*.dll
+*/avutil*.dll
+*/swscale*.dll
+*/swresample*.dll
+*/libavcodec*.so*
+*/libavformat*.so*
+*/libavutil*.so*
+*/libswscale*.so*
+*/libswresample*.so*
 */icudt*.dll
 */icudt*.so*
 */libicu*.so*

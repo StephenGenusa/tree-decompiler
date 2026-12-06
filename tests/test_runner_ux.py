@@ -556,3 +556,109 @@ def test_wine_os_system_dirs_excluded_while_wine_app_dirs_preserved(tmp_path):
     assert not (dec / 'ghidra' / 'usr' / 'lib' / 'wine' / 'x86_64-windows' / 'shell32.dll.c').exists()
     # App binaries inside the Wine bottle MUST still be decompiled!
     assert (dec / 'ghidra' / 'bottle' / 'drive_c' / 'users' / 'alice' / 'AppData' / 'Local' / 'App' / 'target.exe.c').is_file()
+
+
+def test_v8_ffmpeg_excluded_and_partial_timeout_logged(tmp_path):
+    ghidra = tmp_path / 'fake_ghidra'
+    make_fake_ghidra(ghidra)
+    # Override fake analyzeHeadless to emit truncated=true in DECOMPILE_SUMMARY and record timeout args
+    ah = ghidra / 'support' / 'analyzeHeadless'
+    args_log = tmp_path / 'ah_args.txt'
+    ah.write_text(f'''#!/bin/bash
+printf '%s\\n' "$@" > "{args_log}"
+inp=""; outdir=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -import) inp="$2"; shift 2 ;;
+    -postScript) outdir="$3"; shift 3 ;;
+    *) shift ;;
+  esac
+done
+mkdir -p "$outdir"
+base="$(basename "$inp")"
+echo "// partial C" > "$outdir/$base.c"
+echo -e "DECOMPILE_SUMMARY\\t$base\\tok=42\\tfailed=1\\ttruncated=true"
+''')
+    ah.chmod(ah.stat().st_mode | stat.S_IEXEC)
+
+    fake_home = tmp_path / 'fake_home'
+    fake_home.mkdir()
+    target = tmp_path / 'MediaApp'
+    target.mkdir()
+    (target / 'v8.dll').write_bytes(make_pe(machine=0x8664, overlay=b'V8'))
+    (target / 'avcodec-60.dll').write_bytes(make_pe(machine=0x8664, overlay=b'FFMPEG'))
+    (target / 'app.exe').write_bytes(make_pe(machine=0x8664, overlay=b'APP'))
+
+    env = {
+        'PATH': '/usr/bin:/bin',
+        'HOME': str(fake_home),
+        'GHIDRA_INSTALL_DIR': str(ghidra),
+        'JOBS': '2',
+        'LC_ALL': 'C',
+    }
+    res = subprocess.run(
+        [os.path.join(REPO, 'decompile_many.sh'), str(target)],
+        env=env, capture_output=True, text=True,
+    )
+    assert res.returncode == 0, res.stderr
+    out = res.stdout + res.stderr
+
+    # Default GHIDRA_TIMEOUT is 5400s (90m) with 1500s analysis + 3300s decompile headroom
+    assert 'GHIDRA_TIMEOUT=5400s' in out
+    ah_args = args_log.read_text().splitlines()
+    assert '1500' in ah_args
+    assert '3300' in ah_args
+
+    # v8.dll and avcodec-60.dll excluded; app.exe decompiled with partial/timeout note
+    dec = target / 'decompiled'
+    excl = (dec / 'excluded.tsv').read_text()
+    assert 'v8.dll\tnative' in excl
+    assert 'avcodec-60.dll\tnative' in excl
+    assert not (dec / 'ghidra' / 'v8.dll.c').exists()
+    assert (dec / 'ghidra' / 'app.exe.c').is_file()
+    assert 'partial/timeout' in out
+
+
+def test_ghidra_one_closes_stdin_and_dockerfile_uses_jdk(tmp_path):
+    # A fake analyzeHeadless prompting on stdin (like Ghidra's JDK prompt) must NOT hang!
+    ghidra = tmp_path / 'prompt_ghidra'
+    support = ghidra / 'support'
+    support.mkdir(parents=True)
+    ah = support / 'analyzeHeadless'
+    ah.write_text('#!/bin/bash\nprintf "Enter path to JDK home directory: "\nread -r ans || exit 1\nexit 0\n')
+    ah.chmod(ah.stat().st_mode | stat.S_IEXEC)
+
+    src = tmp_path / 'src'
+    src.mkdir()
+    (src / 'a.elf').write_bytes(make_elf(bits=64, machine=0x3E))
+    out = tmp_path / 'out'
+
+    env = {
+        'PATH': '/usr/bin:/bin',
+        'HOME': str(tmp_path),
+        'GHIDRA_INSTALL_DIR': str(ghidra),
+        'GHIDRA_TIMEOUT': '30',
+        'LC_ALL': 'C',
+    }
+    # Pass an open pipe on stdin (write end held open) so ghidra_one.sh itself must redirect < /dev/null
+    r_fd, w_fd = os.pipe()
+    proc = subprocess.Popen(
+        [os.path.join(REPO, 'ghidra_one.sh'), str(src), str(out), 'a.elf'],
+        env=env, stdin=r_fd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+    )
+    os.close(r_fd)
+    try:
+        stdout, stderr = proc.communicate(timeout=3)
+    finally:
+        os.close(w_fd)
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+    assert proc.returncode == 0, stderr
+    assert 'exit=1' in stdout
+
+    # Dockerfile must install a full JDK (javac required by Ghidra), not a JRE
+    with open(os.path.join(REPO, 'Dockerfile'), 'r', encoding='utf-8') as fh:
+        dockerfile = fh.read()
+    assert 'eclipse-temurin:25-jdk' in dockerfile
+    assert 'eclipse-temurin:25-jre' not in dockerfile

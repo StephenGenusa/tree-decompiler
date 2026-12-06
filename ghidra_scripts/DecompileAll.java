@@ -66,6 +66,10 @@ public class DecompileAll extends GhidraScript {
         }
         idx.println(f.getEntryPoint() + "\t" + f.getName(true) + "\t" + f.getBody().getNumAddresses()
             + "\t" + f.isThunk() + "\t" + st);
+        if ((ok + fail) % 100 == 0) {
+          c.flush();
+          idx.flush();
+        }
       }
     } finally {
       d.dispose();

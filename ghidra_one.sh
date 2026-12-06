@@ -2,8 +2,8 @@
 # usage: ghidra_one.sh <source-root> <output-root> <relpath>
 # Imports one binary into its own Ghidra project and decompiles every function.
 # Env: GHIDRA_INSTALL_DIR, GHIDRA_HEADLESS_MAXMEM (default 6G), GHIDRA_CPUS (default 4),
-#      GHIDRA_TIMEOUT (default 3600s hard cap; 0 disables),
-#      GHIDRA_ANALYSIS_TIMEOUT (default 1800s), GHIDRA_DECOMPILE_TIMEOUT (default 1800s; 0 disables),
+#      GHIDRA_TIMEOUT (default 5400s / 90m hard cap; 0 disables),
+#      GHIDRA_ANALYSIS_TIMEOUT (default 1500s / 25m), GHIDRA_DECOMPILE_TIMEOUT (default 3300s / 55m; 0 disables),
 #      KEEP_GHIDRA_PROJECTS (default 1; set 0 to remove .gpr/.rep after a successful run).
 set -u
 resolve_ghidra_dir() {
@@ -32,9 +32,9 @@ outdir="$OUT"
 # project name keeps full relpath including extension so foo.dll and foo.exe never collide
 pname="$(echo "$f" | tr '/ .' '___')"
 
-GHIDRA_ANALYSIS_TIMEOUT="${GHIDRA_ANALYSIS_TIMEOUT:-1800}"
-GHIDRA_DECOMPILE_TIMEOUT="${GHIDRA_DECOMPILE_TIMEOUT:-1800}"
-GHIDRA_TIMEOUT="${GHIDRA_TIMEOUT:-3600}"
+GHIDRA_ANALYSIS_TIMEOUT="${GHIDRA_ANALYSIS_TIMEOUT:-1500}"
+GHIDRA_DECOMPILE_TIMEOUT="${GHIDRA_DECOMPILE_TIMEOUT:-3300}"
+GHIDRA_TIMEOUT="${GHIDRA_TIMEOUT:-5400}"
 
 export GHIDRA_HEADLESS_MAXMEM="${GHIDRA_HEADLESS_MAXMEM:-6G}"
 cmd=(
@@ -44,9 +44,9 @@ cmd=(
   -scriptPath "$TD/ghidra_scripts" -postScript DecompileAll.java "$outdir" "$GHIDRA_DECOMPILE_TIMEOUT"
 )
 if [ "$GHIDRA_TIMEOUT" -gt 0 ] 2>/dev/null && command -v timeout >/dev/null 2>&1; then
-  timeout --kill-after=30 "$GHIDRA_TIMEOUT" "${cmd[@]}" > "$LOG/$pname.log" 2>&1
+  timeout --kill-after=30 "$GHIDRA_TIMEOUT" "${cmd[@]}" < /dev/null > "$LOG/$pname.log" 2>&1
 else
-  "${cmd[@]}" > "$LOG/$pname.log" 2>&1
+  "${cmd[@]}" < /dev/null > "$LOG/$pname.log" 2>&1
 fi
 rc=$?
 summary="$(grep -o 'DECOMPILE_SUMMARY.*' "$LOG/$pname.log" | tail -1)"

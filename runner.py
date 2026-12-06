@@ -591,7 +591,7 @@ def format_pre_analysis(plan, dry_run=False, auto_install_plan=None, tools_dir=N
     budget_str = f' (up to {progress.format_bytes(jobs * per_b)} RAM)' if per_b else ''
     lines.append(f'Workers: JOBS={jobs} × {maxmem} heap{budget_str}, {cpus} CPUs/job')
     cap_lbl = 'unlimited' if plan.get('max_ghidra_bytes', 0) <= 0 else f"{_format_mb(plan.get('max_ghidra_mb', 50))} MB"
-    gh_to = os.environ.get('GHIDRA_TIMEOUT', '3600')
+    gh_to = os.environ.get('GHIDRA_TIMEOUT', '5400')
     gh_to_lbl = 'unlimited' if gh_to == '0' else f'{gh_to}s'
     skip_res_lbl = 'on' if plan.get('skip_resource_dlls', True) else 'off'
     lines.append(f'Limits:  MAX_GHIDRA_MB={cap_lbl}, GHIDRA_TIMEOUT={gh_to_lbl}, SKIP_RESOURCE_DLLS={skip_res_lbl}')
@@ -599,6 +599,9 @@ def format_pre_analysis(plan, dry_run=False, auto_install_plan=None, tools_dir=N
     ram_warn = check_ram_warning(jobs, maxmem)
     if ram_warn:
         lines.append(f'  ⚠ {ram_warn}')
+
+    if plan['ghidra_jobs'] and not shutil.which('javac'):
+        lines.append('  ⚠ warning: javac (JDK) not found on PATH — Ghidra headless requires a full JDK (not JRE) to run DecompileAll.java')
 
     if plan.get('deobfuscate'):
         lines.append('  ⚠ Deobfuscation enabled (--deobfuscate): running .NET deobfuscator before decompilation. Use only on trusted binaries or in a sandbox.')
@@ -1148,7 +1151,7 @@ def run_ghidra_pool(ghidra_jobs, jobs, maxmem, ui):
         ]
         jt0 = time.monotonic()
         proc = subprocess.Popen(
-            cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             text=True, env=env, start_new_session=True,
         )
         with lock:
@@ -1164,6 +1167,7 @@ def run_ghidra_pool(ghidra_jobs, jobs, maxmem, ui):
             return
 
         ok, rc, f_ok, f_fail = _parse_ghidra_line(stdout)
+        truncated = ok and '\ttruncated=true' in stdout
         eta_model.record(job['size'], dur)
 
         with lock:
@@ -1186,9 +1190,10 @@ def run_ghidra_pool(ghidra_jobs, jobs, maxmem, ui):
         eta_txt = f'ETA ~{progress.format_duration(eta_now)}' if eta_now is not None else 'calibrating'
         prefix = '' if ui.is_tty else f'[{cur_done}/{total_files} | {pct:.0f}% bytes | {eta_txt}] '
         if ok:
+            trunc_note = ', partial/timeout' if truncated else ''
             ui.log_line(
                 f"  {prefix}✓ {job['rel']} ({progress.format_bytes(job['size'])}) — "
-                f"{f_ok} fns ({f_fail} failed) in {progress.format_duration(dur)}"
+                f"{f_ok} fns ({f_fail} failed{trunc_note}) in {progress.format_duration(dur)}"
             )
         else:
             pname = re.sub(r'[/ .]', '_', job['rel'])

@@ -8,7 +8,7 @@
 #     -v /path/to/TargetApp:/work/TargetApp \
 #     tree-decompiler /work/TargetApp
 
-FROM eclipse-temurin:25-jre-noble AS jdk25
+FROM eclipse-temurin:25-jdk-noble AS jdk25
 
 FROM ubuntu:24.04 AS pycdc-builder
 ENV DEBIAN_FRONTEND=noninteractive
@@ -35,6 +35,7 @@ ENV DEBIAN_FRONTEND=noninteractive \
     PATH="/opt/tree-decompiler-tools/bin:/opt/java/openjdk/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 
 COPY --from=jdk25 /opt/java/openjdk /opt/java/openjdk
+RUN javac -version
 
 RUN apt-get update && \
     apt-get install -y --no-install-recommends \
